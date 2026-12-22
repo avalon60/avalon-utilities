@@ -72,6 +72,20 @@ source .venv/bin/activate
 pip install -e ".[web,dev]"
 ```
 
+To install a built wheel on a Linux host such as Zen, copy the wheel to that
+host and run the following from the directory containing it (replace the
+filename if using a different version):
+
+```bash
+python3 -m venv ~/olmon-venv
+~/olmon-venv/bin/python -m pip install "./olmon-0.2.0-py3-none-any.whl[web]"
+~/olmon-venv/bin/olmon --web --host 127.0.0.1:11434
+```
+
+Omit `[web]` for terminal-only installation. The web extra requires its
+dependencies to be available to pip. Run OLMON on the Ollama host and ensure
+the account can read the Ollama journal for inference telemetry.
+
 The repository also retains the independent standalone `olmon.py` terminal monitor.
 It contains its own telemetry and rendering logic, including a detailed legend;
 it is not a launcher for the package. Use `python -m olmon` from an installed
@@ -471,6 +485,20 @@ PyPI/TestPyPI publishing, wheel smoke tests and cross-platform dashboard URL
 shortcuts. Utilities are run from the source checkout. On Omarchy, the Linux
 shortcut can be installed in the user applications directory for discovery in
 the Apps menu; the utility guide includes create, update and delete commands.
+The wheel does not install these maintenance utilities: use the source checkout
+or source distribution on the computer where the shortcut is to be created.
+For example, from the `olmon` source directory on Omarchy:
+
+```bash
+launcher_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$launcher_dir"
+./utils/launcher.sh create linux "$launcher_dir" http://localhost:8765
+```
+
+Use a reachable dashboard URL in place of localhost when OLMON runs on a
+different host. The shortcut opens an already running server; it does not
+start OLMON. See the utility guide for update and delete commands and for
+Windows and macOS shortcuts.
 
 To start the local server and open its dashboard after it is ready, use
 `olmon --web --open-browser`. Browser opening is opt-in and requires `--web`.
