@@ -1,6 +1,11 @@
 /* OLMON dashboard: consume the shared telemetry stream and render it.
  * Dark, responsive, offline (bundled ECharts). Vanilla JavaScript only.
  */
+// Author: clive
+// Date: 2026-12-22
+// Description: Render live telemetry and linked history charts in the browser.
+// Codex-assisted generated/modified.
+// Codex SDK reviewability guardrails followed.
 (function () {
   'use strict';
 
@@ -18,6 +23,7 @@
     rangeSec: 900,
     locf: true,
     legend: true,
+    displayMode: 'compact',
     adaptiveCtx: true,
     live: true,
     paused: false,
@@ -44,6 +50,7 @@
       const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
       if ([300, 900, 3600, 21600, 86400].includes(p.rangeSec)) state.rangeSec = p.rangeSec;
       if (typeof p.locf === 'boolean') state.locf = p.locf;
+      if (p.displayMode === 'compact' || p.displayMode === 'detailed') state.displayMode = p.displayMode;
       if (typeof p.legend === 'boolean') state.legend = p.legend;
       if (typeof p.adaptiveCtx === 'boolean') state.adaptiveCtx = p.adaptiveCtx;
     } catch (e) { /* ignore malformed prefs */ }
@@ -52,7 +59,7 @@
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
         rangeSec: state.rangeSec, locf: state.locf, legend: state.legend,
-        adaptiveCtx: state.adaptiveCtx
+        adaptiveCtx: state.adaptiveCtx, displayMode: state.displayMode
       }));
     } catch (e) { /* storage may be unavailable */ }
   }
@@ -107,8 +114,24 @@
     el.overview.innerHTML = '<h2>Service overview</h2>' + kv(pairs);
   }
 
+  function renderHeadline(id, items, emptyText) {
+    document.getElementById(id).innerHTML = items.length
+      ? items.map(item => '<span class="headline-item">' + item + '</span>').join('')
+      : esc(emptyText);
+  }
+
+  function contextUsed(model) {
+    return (model.context_used == null ? 'Unknown' : '~' + fmtNum(model.context_used)) +
+      (model.context_percent == null ? '' : ' (' + model.context_percent.toFixed(2) + '%)') +
+      (model.context_quality === 'retained' ? ' <span class="tag retained">retained</span>' : '');
+  }
+
   function renderModels() {
     const models = (state.snapshot && state.snapshot.models) || [];
+    const capacity = m => m.context_length ? fmtNum(m.context_length) : 'N/A';
+    renderHeadline('modelHeadline', models.map(m =>
+      '<strong class="model-name">' + esc(m.name) + '</strong> · Context capacity ' +
+      capacity(m) + ' · Used ' + contextUsed(m)), 'No model loaded');
     if (!models.length) {
       el.models.innerHTML = '<h2>Loaded models</h2><div class="empty">No model loaded</div>';
       return;
@@ -117,11 +140,7 @@
       ['Model', 'Quantisation', 'Loaded', 'Allocation', 'Context capacity', 'Context used', 'Keep-alive'],
       models.map(m => [
         esc(m.name), esc(m.quantization), fmtSize(m.size), esc(m.allocation || 'N/A'),
-        m.context_length ? fmtNum(m.context_length) : 'N/A',
-        (m.context_used == null ? 'Unknown' : '~' + fmtNum(m.context_used)) +
-          (m.context_percent == null ? '' : ' (' + m.context_percent.toFixed(2) + '%)') +
-          (m.context_quality === 'retained' ? ' <span class="tag retained">retained</span>' : ''),
-        esc(m.keep_alive)
+        capacity(m), contextUsed(m), esc(m.keep_alive)
       ]));
   }
 
@@ -133,16 +152,14 @@
       '</tbody></table></div>';
   }
 
-  function meterHtml(pct) {
-    const cls = pct >= 95 ? 'crit' : pct >= 80 ? 'warn' : '';
-    return '<div class="meter-row"><div class="meter-track">' +
-      '<div class="meter-fill ' + cls + '" style="width:' + Math.min(100, Math.max(0, pct)).toFixed(1) + '%"></div>' +
-      '</div></div>';
-  }
-
-  function renderRequests(section, reqs, emptyText) {
-    if (!reqs.length) { section.innerHTML = '<h2>Inference statistics</h2><div class="empty">' + emptyText + '</div>'; return; }
-    section.innerHTML = '<h2>Inference statistics</h2>' + table(
+  function renderRequests(reqs) {
+    renderHeadline('inferenceHeadline', reqs.map(r =>
+      esc(r.label || r.state) + ' · ' + fmtRate(r.current)), 'Waiting for generation');
+    if (!reqs.length) {
+      el.inference.innerHTML = '<div class="empty">Waiting for a generation request in the Ollama journal.</div>';
+      return;
+    }
+    el.inference.innerHTML = table(
       ['Runner / Slot / Task', 'State', 'Current', '60s observed', 'Request average', 'Peak', 'Tokens', 'Duration', 'Last generation'],
       reqs.map(r => [esc(r.runner) + ' / ' + esc(r.slot) + ' / ' + esc(r.task),
         esc(r.state) + ' (' + esc(r.label) + ')', fmtRate(r.current), fmtRate(r.rolling),
@@ -151,8 +168,10 @@
 
   function renderPrefill() {
     const reqs = (state.snapshot && state.snapshot.requests) || [];
-    if (!reqs.length) { el.prefill.innerHTML = '<h2>Prefill statistics</h2><div class="empty">Waiting for a request</div>'; return; }
-    let html = '<h2>Prefill statistics</h2>';
+    renderHeadline('prefillHeadline', reqs.map(r =>
+      'Live est. ' + fmtRate(r.prefill_live) + ' · Reported avg ' + fmtRate(r.prefill_reported)),
+      'Waiting for prefill');
+    let html = reqs.length ? '' : '<div class="empty">Waiting for a request</div>';
     for (const r of reqs) {
       html += '<div class="model-block">' + kv([
         ['Live est.', fmtRate(r.prefill_live)],
@@ -169,9 +188,12 @@
 
   function renderResources() {
     const res = (state.snapshot && state.snapshot.resources) || [];
-    let html = '<h2>System resources</h2>';
+    const format = r => r.value == null ? 'N/A' : r.value.toFixed(1) + '%';
+    renderHeadline('resourcesHeadline', res.map(r => esc(r.label) + ' ' + format(r)),
+      'Resource data unavailable');
+    let html = res.length ? '' : '<div class="empty">Resource data unavailable</div>';
     for (const r of res) {
-      const val = (r.value === null || r.value === undefined) ? 'N/A' : r.value.toFixed(1) + '%';
+      const val = format(r);
       const cls = r.value !== null && r.value !== undefined ? (r.value >= 95 ? 'crit' : r.value >= 80 ? 'warn' : '') : '';
       const fill = (r.value === null || r.value === undefined) ? '' :
         '<div class="meter-track"><div class="meter-fill ' + cls + '" style="width:' + Math.min(100, Math.max(0, r.value)).toFixed(1) + '%"></div></div>';
@@ -186,7 +208,7 @@
     if (!state.snapshot) return;
     renderOverview();
     renderModels();
-    renderRequests(el.inference, state.snapshot.requests, 'Waiting for a generation request in the Ollama journal.');
+    renderRequests(state.snapshot.requests);
     renderPrefill();
     renderResources();
     renderStatus();
@@ -283,7 +305,7 @@
     return {
       animation: false,
       series: series,
-      grid: { left: 48, right: 18, top: 26, bottom: 58 },
+      grid: { left: 56, right: 24, top: 25, bottom: 52 },
       tooltip: {
         trigger: 'axis', axisPointer: { type: 'cross' },
         formatter: function (params) {
@@ -301,15 +323,15 @@
           return out || t.toLocaleString();
         }
       },
-      legend: { top: 0, textStyle: { color: COLORS.text, fontSize: 11 }, show: state.legend },
+      legend: { type: 'scroll', top: 0, left: 50, right: 24, textStyle: { color: COLORS.text, fontSize: 12 }, show: state.legend },
       xAxis: { type: 'time', axisLabel: { color: COLORS.muted }, axisLine: { lineStyle: { color: COLORS.muted } } },
       yAxis: Object.assign({
-        type: 'value', name: isCtx ? '%' : 't/s', nameTextStyle: { color: COLORS.muted },
+        type: 'value', splitNumber: 4,
         axisLabel: { color: COLORS.muted }, splitLine: { lineStyle: { color: '#222831' } }
       }, axis),
       dataZoom: [
         { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
-        { type: 'slider', xAxisIndex: 0, height: 18, bottom: 12, filterMode: 'none',
+        { type: 'slider', xAxisIndex: 0, height: 18, bottom: 5, filterMode: 'none',
           textStyle: { color: COLORS.muted }, borderColor: COLORS.muted }
       ]
     };
@@ -324,14 +346,33 @@
         if (!_settingWindow) { state.live = false; syncLiveBtn(); }
       });
       charts[key] = chart;
-      new ResizeObserver(() => chart.resize()).observe(dom);
+      new ResizeObserver(() => {
+        if (dom.clientWidth && dom.clientHeight) chart.resize();
+      }).observe(dom);
     });
     if (typeof echarts.connect === 'function') {
       echarts.connect([charts.gen, charts.prefill, charts.ctx]);
     }
-    window.addEventListener('resize', function () {
-      Object.values(charts).forEach(c => c.resize());
-    });
+    syncChartLayout();
+  }
+
+  function syncChartLayout() {
+    const wraps = [...document.querySelectorAll('.chart-wrap')];
+    const openCharts = wraps.filter(wrap => wrap.open);
+    const lastOpen = openCharts[openCharts.length - 1];
+    for (const wrap of wraps) {
+      wrap.classList.toggle('time-axis', wrap === lastOpen);
+      if (!wrap.open) continue;
+      const chart = echarts.getInstanceByDom(wrap.querySelector('.chart'));
+      if (!chart) continue;
+      const showTime = wrap === lastOpen || wrap.classList.contains('expanded');
+      // Merge display settings only, preserving the selected dataZoom window.
+      chart.setOption({
+        grid: { top: state.legend ? 25 : 10, bottom: showTime ? 52 : 12 },
+        xAxis: { axisLabel: { show: showTime }, axisTick: { show: showTime } },
+        dataZoom: [{}, { show: showTime }]
+      });
+    }
   }
 
   function updateCharts() {
@@ -450,12 +491,35 @@
 
   // --- controls ---
   function wireControls() {
+    const compactBtn = document.getElementById('compactBtn');
+    const detailedBtn = document.getElementById('detailedBtn');
+    function setDisplayMode(mode) {
+      state.displayMode = mode;
+      const detailed = mode === 'detailed';
+      document.getElementById('dashboard').classList.toggle('detailed', detailed);
+      compactBtn.setAttribute('aria-pressed', String(!detailed));
+      detailedBtn.setAttribute('aria-pressed', String(detailed));
+      document.querySelectorAll('.stats, #serviceDetails').forEach(panel => { panel.open = detailed; });
+    }
+    setDisplayMode(state.displayMode);
+    [compactBtn, detailedBtn].forEach((button, index) => {
+      button.addEventListener('click', () => {
+        const mode = index === 0 ? 'compact' : 'detailed';
+        if (mode !== state.displayMode) {
+          setDisplayMode(mode);
+          savePrefs();
+        }
+      });
+    });
+    document.querySelectorAll('.chart-wrap').forEach(wrap => {
+      wrap.addEventListener('toggle', syncChartLayout);
+    });
     document.querySelectorAll('.expand-chart').forEach(button => {
       button.addEventListener('click', () => {
         const expanded = button.parentElement.classList.toggle('expanded');
         button.setAttribute('aria-pressed', String(expanded));
         button.textContent = expanded ? 'Restore chart' : 'Expand chart';
-        Object.values(charts).forEach(chart => chart.resize());
+        syncChartLayout();
       });
     });
     document.querySelectorAll('#ranges button').forEach(btn => {
@@ -489,7 +553,8 @@
       state.legend = !state.legend; legendBtn.setAttribute('aria-pressed', String(state.legend));
       savePrefs();
       document.getElementById('chartLegend').hidden = !state.legend;
-      ['gen', 'prefill', 'ctx'].forEach(k => charts[k].setOption({ legend: { show: state.legend } }));
+      Object.values(charts).forEach(chart => chart.setOption({ legend: { show: state.legend } }));
+      syncChartLayout();
     });
     const ctxBtn = document.getElementById('ctxBtn');
     ctxBtn.setAttribute('aria-pressed', String(state.adaptiveCtx));

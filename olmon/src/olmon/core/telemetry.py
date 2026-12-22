@@ -509,6 +509,7 @@ class TelemetryEngine:
             context_percent, self._context_quality(context_percent, context_stale),
             wall_ms=int(time.time() * 1000))
         self.history.append(sample)
+        self._cycle_appended = sample
         if not available or self.journal.status != 'following':
             self.history_barriers.add(now)
         self.reconstruct_prefill()

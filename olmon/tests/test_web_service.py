@@ -12,7 +12,7 @@ import pytest
 
 import olmon.web.service as service
 from olmon.config import TelemetryConfig, WebConfig
-from olmon.core.models import HostInfo, Snapshot, ThroughputSample
+from olmon.core.models import HostInfo, Quality, Snapshot, ThroughputSample
 from olmon.web.service import TelemetryService
 
 
@@ -97,6 +97,25 @@ def test_broadcast_drops_for_full_queues_without_raising(svc):
         q.put_nowait({'x': 1})
     svc._broadcast({'type': 'tick', 'snapshot': {}})  # Must not raise.
     assert q.full()
+
+
+def test_live_tick_broadcasts_new_observed_prefill(
+        online_engine, telemetry_config: TelemetryConfig, web_config: WebConfig) -> None:
+    """Send freshly collected prefill to clients already connected."""
+    svc = TelemetryService(telemetry_config, web_config)
+    svc.engine.prefill_pending.append(120.0)
+    client = svc.register(1)
+
+    svc.start()
+    try:
+        tick = client.get(timeout=2.0)
+        assert tick['type'] == 'tick'
+        assert tick['corrections'] == []
+        assert tick['appended'] == tick['snapshot']['history'][-1]
+        assert tick['appended']['prefill'] == 120.0
+        assert tick['appended']['prefill_quality'] == Quality.OBSERVED
+    finally:
+        svc.stop()
 
 
 def test_start_runs_and_stop_cleans_up(svc):

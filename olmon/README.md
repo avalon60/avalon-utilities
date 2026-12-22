@@ -16,6 +16,7 @@ Author: Clive Bostock
 - [Command-line options](#command-line-options)
 - [Terminal dashboard reference](#terminal-dashboard-reference)
 - [Web dashboard](#web-dashboard)
+  - [Run OLMON as a systemd user service](#run-olmon-as-a-systemd-user-service)
 - [Architecture](#architecture)
 - [Project layout](#project-layout)
 - [Testing](#testing)
@@ -78,7 +79,7 @@ filename if using a different version):
 
 ```bash
 python3 -m venv ~/olmon-venv
-~/olmon-venv/bin/python -m pip install "./olmon-0.2.0-py3-none-any.whl[web]"
+~/olmon-venv/bin/python -m pip install "./olmon-0.2.1-py3-none-any.whl[web]"
 ~/olmon-venv/bin/olmon --web --host 127.0.0.1:11434
 ```
 
@@ -355,6 +356,113 @@ The web stack is optional: `pip install ".[web]"`. Do not expose the dashboard
 to untrusted networks. See [docs/web-dashboard.md](docs/web-dashboard.md) for
 the endpoint reference and dashboard behaviour.
 
+### Run OLMON as a systemd user service
+
+On a Linux desktop with systemd, run the web server as a user service so it
+keeps running when you close the browser. The desktop launcher below starts the
+service if needed, waits for the dashboard to respond, then opens it in your
+default browser. `Terminal=false` keeps the launch from opening a terminal
+window.
+
+Install the wheel with the `[web]` extra as described in
+[Requirements and installation](#requirements-and-installation). The unit
+below assumes the executable is at `~/olmon-venv/bin/olmon`. If you installed
+it elsewhere, use the full path returned by `command -v olmon`. Stop any
+manually started OLMON web server using port 8765 before starting the service.
+
+Run the following commands from your desktop account to create and start the
+user unit.
+
+```bash
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/olmon.service <<'EOF'
+[Unit]
+Description=OLMON web dashboard
+
+[Service]
+Type=exec
+ExecStart=%h/olmon-venv/bin/olmon --web --bind 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user start olmon.service
+```
+
+To start the service automatically when your user session starts, run
+`systemctl --user enable olmon.service`. Use these commands to check its
+status and follow its logs.
+
+```bash
+systemctl --user status olmon.service
+journalctl --user -u olmon.service -f
+```
+
+#### Add a terminal-free desktop launcher
+
+The launcher uses Bash, `curl` and `xdg-open`. Run these commands from the
+same desktop account to create the launcher and its Apps menu entry.
+
+```bash
+launcher_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$HOME/.local/bin" "$launcher_dir"
+
+cat > "$HOME/.local/bin/olmon-dashboard.sh" <<'EOF'
+#!/usr/bin/env bash
+# Author: Clive Bostock
+# Date: 22-Dec-2026
+# Description: Open OLMON after the user service is ready.
+# Purpose: Launch the web dashboard from the desktop.
+# Usage: olmon-dashboard.sh http://127.0.0.1:8765/
+# Codex-assisted generated/modified.
+# Codex SDK reviewability guardrails followed.
+set -euo pipefail
+
+url="${1:-http://127.0.0.1:8765/}"
+systemctl --user start olmon.service
+for attempt in {1..30}; do
+    if curl --fail --silent --max-time 1 --output /dev/null "$url"; then
+        exec xdg-open "$url"
+    fi
+    sleep 1
+done
+printf 'OLMON did not respond. Check journalctl --user -u olmon.service.\n' >&2
+exit 1
+EOF
+
+chmod +x "$HOME/.local/bin/olmon-dashboard.sh"
+cat > "$launcher_dir/olmon-dashboard.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=OLMON Dashboard
+Exec="$HOME/.local/bin/olmon-dashboard.sh" http://127.0.0.1:8765/
+Terminal=false
+Categories=Utility;
+EOF
+```
+
+Open **OLMON Dashboard** from the Apps menu. To stop the background server,
+run `systemctl --user stop olmon.service`.
+
+#### Bind to a LAN address
+
+If `192.168.1.3` is assigned to the machine running OLMON, replace the unit's
+`ExecStart` line with the following.
+
+```ini
+ExecStart=%h/olmon-venv/bin/olmon --web --bind 192.168.1.3 --port 8765
+```
+
+Run `systemctl --user daemon-reload` and
+`systemctl --user restart olmon.service`, then change the URL at the end of
+the desktop entry's `Exec` line to `http://192.168.1.3:8765/`. This changes the
+dashboard's listening address. The monitored Ollama API address is controlled
+by `--host`. Use a trusted LAN and restrict access to the dashboard port.
+
 ## Architecture
 
 OLMON is layered so that monitoring logic is written once and presented twice:
@@ -426,7 +534,7 @@ OLMON ships as a standard source distribution and wheel:
 
 ```bash
 pip install build
-python -m build                 # produces dist/olmon-0.2.0.tar.gz and .whl
+python -m build                 # produces dist/olmon-0.2.1.tar.gz and .whl
 ```
 
 The `olmon` console script is provided via the `[project.scripts]` entry point.
@@ -503,5 +611,6 @@ Windows and macOS shortcuts.
 To start the local server and open its dashboard after it is ready, use
 `olmon --web --open-browser`. Browser opening is opt-in and requires `--web`.
 Wildcard bindings open a loopback address; failure to open a browser reports
-the URL while the server continues. Desktop URL shortcuts open an already
-running dashboard and do not start a server.
+the URL while the server continues. For a desktop launcher that starts the
+local user service and opens the dashboard, see
+[Run OLMON as a systemd user service](#run-olmon-as-a-systemd-user-service).

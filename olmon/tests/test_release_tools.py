@@ -22,12 +22,16 @@ SPEC.loader.exec_module(tools)
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    """Provide a scratch release project without touching the real version."""
-    source = Path(__file__).parents[1]
-    for relative in ("pyproject.toml", "README.md", "src/olmon/__init__.py"):
+    """Provide a scratch release project with a fixed starting version."""
+    files = {
+        "pyproject.toml": '[project]\nname = "olmon"\nversion = "0.2.0"\n',
+        "README.md": "# OLMON fixture\n",
+        "src/olmon/__init__.py": '__version__ = "0.2.0"\n',
+    }
+    for relative, content in files.items():
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / relative, target)
+        target.write_text(content, encoding="utf-8")
     monkeypatch.setattr(tools, "ROOT", tmp_path)
     return tmp_path
 

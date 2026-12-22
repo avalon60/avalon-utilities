@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>OLMON — Ollama Monitor</title>
-  <link rel="stylesheet" href="css/dashboard.css?v=2">
+  <link rel="stylesheet" href="css/dashboard.css?v=3">
 </head>
-<body>
+<!-- Codex-assisted generated/modified.
+     Codex SDK reviewability guardrails followed. -->
+<body id="dashboard">
   <header class="topbar">
     <div class="brand">OLMON <small>Ollama monitor</small></div>
     <div class="status">
@@ -31,16 +33,34 @@
       <button id="ctxBtn" title="Toggle adaptive / fixed context scale" aria-pressed="false">Adaptive</button>
       <button id="csvBtn" title="Export the selected history range as CSV">CSV</button>
       <button id="jsonBtn" title="Export the selected history range as JSON">JSON</button>
+      <div class="ranges" role="group" aria-label="Display mode">
+        <button id="compactBtn" type="button" aria-pressed="true">Compact</button>
+        <button id="detailedBtn" type="button" aria-pressed="false">Detailed</button>
+      </div>
     </nav>
+    <details id="serviceDetails" class="service-details">
+      <summary><span class="section-title">Service &amp; models</span> <span id="modelHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div class="service-body">
+        <section id="overview" aria-label="Service overview"></section>
+        <section id="models" aria-label="Loaded models"></section>
+      </div>
+    </details>
   </header>
 
   <p id="dashboardError" role="alert" hidden>Charts could not start. Reload the page; check that bundled assets are available. Telemetry connection status is shown above.</p>
   <main class="grid">
-    <section id="overview" class="panel" aria-label="Service overview"></section>
-    <section id="models" class="panel" aria-label="Loaded models"></section>
-    <section id="inference" class="panel" aria-label="Inference statistics"></section>
-    <section id="prefill" class="panel" aria-label="Prefill statistics"></section>
-    <section id="resources" class="panel" aria-label="System resources"></section>
+    <details id="inferencePanel" class="panel stats">
+      <summary><span class="section-title">Inference statistics</span> <span id="inferenceHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div id="inference"></div>
+    </details>
+    <details id="prefillPanel" class="panel stats">
+      <summary><span class="section-title">Prefill statistics</span> <span id="prefillHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div id="prefill"></div>
+    </details>
+    <details id="resourcesPanel" class="panel stats">
+      <summary><span class="section-title">System resources</span> <span id="resourcesHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div id="resources"></div>
+    </details>
     <section class="panel charts" aria-label="History charts">
       <details class="chart-wrap" open>
         <summary>Generation throughput <span>t/s</span></summary>
@@ -82,6 +102,6 @@
   </footer>
 
   <script src="vendor/echarts.min.js"></script>
-  <script src="js/dashboard.js?v=4"></script>
+  <script src="js/dashboard.js?v=5"></script>
 </body>
 </html>

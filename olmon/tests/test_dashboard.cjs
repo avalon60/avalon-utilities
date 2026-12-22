@@ -12,11 +12,11 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-function dashboard() {
+function dashboard(prefs = new Map()) {
   const html = fs.readFileSync(path.join(__dirname, '../src/olmon/web/static/index.html'), 'utf8');
   const elements = new Map([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], {
     id: m[1], textContent: '', className: '', listeners: {}, hidden: false,
-    setAttribute() {}, addEventListener(event, handler) { this.listeners[event] = handler; },
+    attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, addEventListener(event, handler) { this.listeners[event] = handler; },
     classList: {toggle() {}, add() {}, remove() {}}
   }]));
   const charts = [];
@@ -30,7 +30,7 @@ function dashboard() {
     document: {readyState: 'complete', getElementById: id => elements.get(id),
       querySelectorAll: () => []},
     window: {addEventListener() {}, setInterval() {}, setTimeout: fn => timers.push(fn)},
-    localStorage: {getItem: () => null, setItem() {}},
+    localStorage: {getItem: key => prefs.get(key), setItem: (key, value) => prefs.set(key, value)},
     location: {protocol: 'http:', host: 'localhost'},
     ResizeObserver: class {observe() {}}, WebSocket: Socket, console,
     echarts: {connect() {}, init(element) {
@@ -83,6 +83,22 @@ test('LOCF hides throughput only, corrections replace history and unknown stays 
   assert.equal(latestSeries(d.charts[1])[2].data.length, 1);
   assert.equal(latestSeries(d.charts[1])[2].data[0].value[1], 25);
   send(d.sockets[0], {type: 'tick', snapshot: snapshot(),
-    appended: {...held, wall_ms: wall_ms + 1, generation: 0, generation_quality: 'zero'}});
+    appended: {...held, wall_ms: wall_ms + 1, generation: 0, generation_quality: 'zero',
+      prefill: 120, prefill_quality: 'observed', context: 9, context_quality: 'observed'}});
   assert.equal(latestSeries(d.charts[0])[0].data[1].value[1], 0);
+  assert.equal(latestSeries(d.charts[0])[0].data[1].q, 'zero');
+  assert.equal(latestSeries(d.charts[1])[0].data[1].value[1], 120);
+  assert.equal(latestSeries(d.charts[1])[0].data[1].q, 'observed');
+  assert.equal(latestSeries(d.charts[2])[0].data[1].value[1], 9);
+  assert.equal(latestSeries(d.charts[2])[0].data[1].q, 'observed');
+});
+
+test('Compact is the default and Detailed survives reload alongside existing preferences', () => {
+  const prefs = new Map([['olmon.prefs', JSON.stringify({locf: false})]]);
+  const first = dashboard(prefs);
+  assert.equal(first.elements.get('compactBtn').attributes['aria-pressed'], 'true');
+  first.elements.get('detailedBtn').listeners.click();
+  const reloaded = dashboard(prefs);
+  assert.equal(reloaded.elements.get('detailedBtn').attributes['aria-pressed'], 'true');
+  assert.equal(reloaded.elements.get('locfBtn').attributes['aria-pressed'], 'false');
 });
