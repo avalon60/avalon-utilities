@@ -1,67 +1,40 @@
-# Multi-tool Workspace Context
+# Repository Context
 
-This target-owned context records the confirmed layout of this independently
-maintained tools repository. Do not record credentials, tokens, connection
-values, wallets, or other secret material.
+OLMON is the sole maintained tool in this repository. It is a read-only Linux
+monitor for Ollama with terminal and browser dashboards. Both dashboards use
+the same telemetry core.
 
-## Table of Contents
+## Repository layout
 
-- [Managed Tool Catalogue](#managed-tool-catalogue)
-- [Workspace Placement Mappings](#workspace-placement-mappings)
-- [Shared Development Conventions](#shared-development-conventions)
-- [Cross-tool Relationships](#cross-tool-relationships)
-- [Configuration and Secret Boundaries](#configuration-and-secret-boundaries)
-- [Release and Generated Artefacts](#release-and-generated-artefacts)
-
-## Managed Tool Catalogue
-
-| Tool | Purpose | Primary runtime | Maintainer entry point | Confidence |
-| --- | --- | --- | --- | --- |
-| `bdds` | Selenium/Behave APEX test automation framework | Python, Bash, PowerShell | `bin/`, `src/controller/`, `features/` | confirmed |
-| `bdds_pw` | Playwright-oriented BDDS test automation framework | Python, Bash, PowerShell | `bin/`, `src/controller/`, `features/` | confirmed |
-| `DGConfluence` | Confluence client, CLI, and MCP server | Python/Poetry | `src/dg_confluence/` | confirmed |
-| `DGJira` | Jira client, CLI, and MCP server | Python/Poetry | `src/dg_jira/` | confirmed |
-| `git` | Repository Git hook material | Bash | `hooks/prepare-commit-msg` | confirmed |
-| `tunnel-dg` | OCI bastion SSH tunnelling utility | Bash | `tunnel-dg.sh` | confirmed |
-| `tunnel-ztb` | Zero Trust Bastion SSH tunnelling utility | Bash | `tunnel-ztb.sh` | confirmed |
-
-## Workspace Placement Mappings
-
-| Component role | Expected placement | Evidence |
-| --- | --- | --- |
-| Managed tool roots | `bdds/`, `bdds_pw/`, `DGConfluence/`, `DGJira/`, `git/`, `tunnel-dg/`, `tunnel-ztb/` | Root README repository map and template topology |
-| Tool source and runtime ownership | Inside its own managed tool directory | Each selected tool has independent manifests, entry points, or scripts |
-| Unmanaged tools | Other top-level directories | Template topology deliberately selects only the listed tools |
-| Shared source library | none confirmed | No shared source package is confirmed for these managed tools |
-
-## Shared Development Conventions
-
-| Concern | Repository rule |
+| Path | Purpose |
 | --- | --- |
-| Python packaging | Each Python tool owns its own `pyproject.toml` and lock/dependency files |
-| Shell tooling | Tool-local launchers and `utils/` scripts retain their existing platform conventions |
-| Documentation | Use British English |
-| Validation | Run the relevant tool-local command; no repository-wide validation command is confirmed |
+| `olmon/pyproject.toml` | Python package metadata, dependencies and the `olmon` console entry point. |
+| `olmon/src/olmon/` | The installable package, including the shared telemetry core and terminal and web dashboards. |
+| `olmon/src/olmon/web/static/` | Bundled browser assets, including ECharts. |
+| `olmon/olmon.py` | Independent standalone terminal monitor. The wheel uses the package under `src/olmon/`. |
+| `olmon/tests/` | Python and browser dashboard regression tests. |
+| `olmon/utils/` | Packaging, version, release and launcher utilities. |
+| `olmon/docs/` | OLMON architecture and web dashboard documentation. |
+| `docs/` | Repository guardrails and specifications. |
 
-## Cross-tool Relationships
+Start with the [OLMON README](olmon/README.md) for installation, CLI usage and
+systemd setup. Run `python -m pytest` and
+`node --test tests/test_dashboard.cjs` from `olmon/` when those checks apply.
+Use British English in comments and documentation.
 
-| Source tool | Related tool | Relationship | Confidence |
-| --- | --- | --- | --- |
-| `bdds` | `bdds_pw` | Parallel implementations sharing a similar framework layout | confirmed |
-| Any other pair | none confirmed | No implementation dependency established from repository evidence | confirmed |
+## Runtime configuration
 
-## Configuration and Secret Boundaries
+OLMON reads the Ollama API and follows the local Ollama journal when journal
+access is available. The web dashboard has optional dependencies and binds to
+loopback by default. Keep credentials and private runtime configuration
+outside source control and this context file.
 
-| Tool group | Configuration locations or variable labels | Secret boundary |
-| --- | --- | --- |
-| BDD tools | `resources/config/`, `resources/parameters/`, `config_samples/` | Credentials remain outside the repository or in local configuration |
-| MCP clients | Environment files and `DG_*_ENV_FILE`/`DG_*_CONFIG_FILE` labels | PATs and environment-file values are never committed |
-| Tunnel tools | `resources/*.csv`, environment-variable labels, OCI/OSSH configuration | Connection and authentication material remains external or approved configuration data |
+## Release and generated artefacts
 
-## Release and Generated Artefacts
-
-| Tool group | Release mechanism | Generated artefact rule |
-| --- | --- | --- |
-| Python clients | Tool-local `utils/package.sh` | `dist/` is generated and not committed unless explicitly required |
-| BDD tools | Tool-local build/package utilities | Screenshots and test evidence require task-specific source-control confirmation |
-| Tunnel tools | Tool-local `utils/package.sh` and packaging documentation | No generated-artifact rule beyond documented packaging is confirmed |
+Use the [release utilities](olmon/utils/README.md) to keep the package version
+in `pyproject.toml` and `src/olmon/__init__.py` in sync. From `olmon/`,
+`./utils/package.sh VERSION` builds the wheel, source distribution and
+release manifest under `dist/releases/VERSION/`. Use
+`./utils/test_wheel_install.sh VERSION WHEEL_PATH` to smoke-test the wheel.
+Keep build output and release artefacts out of version control unless
+explicitly requested.
