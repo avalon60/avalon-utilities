@@ -75,6 +75,8 @@ test('LOCF hides throughput only, corrections replace history and unknown stays 
   d.elements.get('locfBtn').listeners.click();
   assert.equal(latestSeries(d.charts[0])[1].data[0].value[1], null);
   assert.equal(latestSeries(d.charts[2])[1].data[0].value[1], 8);
+  assert.equal(latestSeries(d.charts[2])[1].data[0].symbol, 'circle',
+    'An isolated retained context sample must remain visible');
   assert.equal(latestSeries(d.charts[1])[0].data[0].value[1], null);
   const corrected = {...held, prefill: 25, prefill_quality: 'reconstructed'};
   send(d.sockets[0], {type: 'tick', snapshot: snapshot(), corrections: [corrected]});

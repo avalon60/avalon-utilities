@@ -98,6 +98,8 @@ _EPILOG = textwrap.dedent("""\
       telemetry core. It binds to 127.0.0.1 by default; use --bind to listen
       on another interface (for example a LAN address) and --port to change
       the port. --history-retention sets the maximum web history in seconds.
+      --open-browser opens the dashboard after the web server is ready.
+      It requires --web; browsers are never opened by default.
       Web mode requires the optional dependencies: pip install -e ".[web]".
       The dashboard is read-only; it cannot load or unload models or change
       Ollama configuration. Do not expose it to untrusted networks.
@@ -116,6 +118,7 @@ _EPILOG = textwrap.dedent("""\
       olmon --no-locf --no-legend        # Hide held samples and the legend
       olmon --help | less                # Read this extended help
       olmon --web                        # Launch the web dashboard
+      olmon --web --open-browser         # Open the dashboard after startup
       olmon --web --bind 0.0.0.0 --port 8765
       olmon --web -i 2 --history-retention 43200
 """)
@@ -146,6 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--version', action='version', version=f'olmon {__version__}')
     parser.add_argument('--web', action='store_true',
                         help='launch OLMON in web server mode')
+    parser.add_argument('--open-browser', action='store_true',
+                        help='open the dashboard in a browser after web server startup (requires --web)')
     parser.add_argument('--bind', default='127.0.0.1',
                         help='web server listening address (default: 127.0.0.1)')
     parser.add_argument('--port', type=int, default=8765,
@@ -171,7 +176,7 @@ def _parse(args: argparse.Namespace) -> tuple[TelemetryConfig, WebConfig]:
         base=url_for(args.host), interval=args.interval, stale_after=args.stale_after,
         locf=not args.no_locf, show_legend=not args.no_legend, iterations=args.iterations)
     web = WebConfig(enabled=args.web, bind=args.bind, port=args.port,
-                    retention_seconds=args.history_retention)
+                    retention_seconds=args.history_retention, open_browser=args.open_browser)
     validate_config(telemetry, web)
     return telemetry, web
 
@@ -286,8 +291,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     Returns:
         The process exit status.
     """
-    args = build_parser().parse_args(argv)
-    telemetry, web = _parse(args)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        telemetry, web = _parse(args)
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
     if web.enabled:
         return _run_web(telemetry, web)
     return _run_terminal(telemetry)

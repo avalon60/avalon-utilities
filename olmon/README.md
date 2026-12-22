@@ -86,6 +86,8 @@ olmon --host zen:11434                 # Select an API endpoint
 olmon --no-locf --no-legend            # Hide held samples and the legend
 
 olmon --web                            # Web dashboard on http://127.0.0.1:8765
+olmon --web --open-browser             # Open the dashboard after startup
+olmon --web --host 127.0.0.1:11434    # Explicit local Ollama API endpoint
 olmon --web --bind 0.0.0.0 --port 8765 # Bind to another interface
 ```
 
@@ -103,7 +105,7 @@ telemetry. For example `ssh zen` then `olmon`.
 ```text
 usage: olmon [-h] [-i INTERVAL] [-n ITERATIONS] [--host HOST]
              [--stale-after STALE_AFTER] [--no-locf] [--no-legend]
-             [--version] [--web] [--bind BIND] [--port PORT]
+             [--version] [--web] [--open-browser] [--bind BIND] [--port PORT]
              [--history-retention HISTORY_RETENTION]
 ```
 
@@ -118,6 +120,7 @@ usage: olmon [-h] [-i INTERVAL] [-n ITERATIONS] [--host HOST]
 | `--no-legend` | Off | Start with the chart legend hidden. |
 | `--version` | — | Print the OLMON version and exit. |
 | `--web` | Off | Launch the optional web dashboard instead of the terminal. |
+| `--open-browser` | Off | Open the dashboard after the web server starts; requires `--web`. |
 | `--bind ADDRESS` | 127.0.0.1 | Web server listening address. |
 | `--port PORT` | 8765 | Web server listening port (1–65535). |
 | `--history-retention SECONDS` | 86400 | Maximum retained web history in seconds. |
@@ -126,6 +129,9 @@ Host discovery checks `OLLAMA_HOST`, then the local
 `/etc/systemd/system/ollama.service` and its drop-in configuration files, then
 falls back to `127.0.0.1:11434`. A missing scheme is treated as HTTP. Wildcard
 bind addresses are normalised to localhost.
+If a discovered host has no port, OLMON currently does not add port 11434.
+Use `--host 127.0.0.1:11434` when a local service configuration specifies
+only a bind address and OLMON reports the API as offline.
 
 ## Terminal dashboard reference
 
@@ -324,6 +330,11 @@ It binds to `127.0.0.1` by default. Open `http://127.0.0.1:8765` in a browser.
 - Overview, loaded models, request, prefill and status panels.
 - Time-range selection (5 m / 15 m / 1 h / 6 h / 24 h), live/pause, and
   LOCF/legend/adaptive-context toggles.
+- Generation and prefill bars and context lines distinguish observed,
+  carried-forward and reconstructed samples. Unknown values remain gaps;
+  the throughput LOCF toggle does not hide retained context.
+- The mouse wheel zooms the time axis while the pointer is over a chart;
+  the slider handles adjust the visible range and Live returns to the latest view.
 - CSV and JSON export of retained history.
 
 The web stack is optional: `pip install ".[web]"`. Do not expose the dashboard
@@ -452,3 +463,17 @@ journalctl -u ollama -f -o cat
 
 Author: Clive Bostock. No licence is specified here; the author should select
 one before public redistribution.
+
+## Maintenance utilities
+
+See [utils/README.md](utils/README.md) for version-synchronised builds, explicit
+PyPI/TestPyPI publishing, wheel smoke tests and cross-platform dashboard URL
+shortcuts. Utilities are run from the source checkout. On Omarchy, the Linux
+shortcut can be installed in the user applications directory for discovery in
+the Apps menu; the utility guide includes create, update and delete commands.
+
+To start the local server and open its dashboard after it is ready, use
+`olmon --web --open-browser`. Browser opening is opt-in and requires `--web`.
+Wildcard bindings open a loopback address; failure to open a browser reports
+the URL while the server continues. Desktop URL shortcuts open an already
+running dashboard and do not start a server.

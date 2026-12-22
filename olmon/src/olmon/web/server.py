@@ -6,10 +6,14 @@ together here. The heavy lifting lives in :mod:`olmon.web.service`,
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import webbrowser
 
 from fastapi import FastAPI, WebSocket
 
+from olmon import __version__
 from olmon.config import TelemetryConfig, WebConfig
 from olmon.web.routes import build_router
 from olmon.web.service import TelemetryService
@@ -28,7 +32,7 @@ def create_app(telemetry: TelemetryConfig, web: WebConfig) -> FastAPI:
     """
     from fastapi.staticfiles import StaticFiles
 
-    app = FastAPI(title='OLMON', version='0.2.0')
+    app = FastAPI(title='OLMON', version=__version__)
     service = TelemetryService(telemetry, web)
     app.state.service = service
 
@@ -56,6 +60,25 @@ def create_app(telemetry: TelemetryConfig, web: WebConfig) -> FastAPI:
     return app
 
 
+
+def _dashboard_url(web: WebConfig) -> str:
+    host = web.bind.strip('[]')
+    host = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
+    if ':' in host:
+        host = '[' + host + ']'
+    return f'http://{host}:{web.port}/'
+
+
+def _open_dashboard(url: str) -> None:
+    try:
+        opened = webbrowser.open(url, new=2)
+    except (webbrowser.Error, OSError):
+        opened = False
+    if not opened:
+        logging.getLogger('uvicorn.error').warning(
+            'Could not open a browser. Open the dashboard manually: %s', url)
+
+
 def serve(telemetry: TelemetryConfig, web: WebConfig) -> int:
     """Run the OLMON web dashboard until interrupted.
 
@@ -69,5 +92,24 @@ def serve(telemetry: TelemetryConfig, web: WebConfig) -> int:
     import uvicorn
 
     app = create_app(telemetry, web)
-    uvicorn.run(app, host=web.bind, port=web.port, log_level='info')
+    if not web.open_browser:
+        uvicorn.run(app, host=web.bind, port=web.port, log_level='info')
+        return 0
+
+    class BrowserServer(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            """Open the browser once normal server startup has bound its sockets.
+
+            Args:
+                sockets: Optional sockets supplied by Uvicorn.
+            """
+            await super().startup(sockets=sockets)
+            if self.started and not self.should_exit:
+                url = _dashboard_url(web)
+                await asyncio.get_running_loop().run_in_executor(
+                    None, _open_dashboard, url)
+
+    server = BrowserServer(uvicorn.Config(
+        app, host=web.bind, port=web.port, log_level='info'))
+    server.run()
     return 0

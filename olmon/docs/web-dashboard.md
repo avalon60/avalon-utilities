@@ -114,3 +114,8 @@ CSV and JSON exports use the currently displayed chart time window.
 The stream status is separate from Ollama availability; a connected dashboard
 can correctly show Ollama offline. Reconnection replaces history with the
 server's current retained buffer.
+
+Use `olmon --web --open-browser` to open the local dashboard once the server
+has bound its listening sockets. The default `--web` command opens no browser;
+`--open-browser` alone is rejected. For persistent Apps/Desktop shortcuts,
+see [launcher maintenance](../utils/README.md).

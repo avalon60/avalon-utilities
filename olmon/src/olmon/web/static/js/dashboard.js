@@ -244,7 +244,7 @@
         const q = s[key + '_quality'];
         const v = s[key];
         if (!hidden && spec.q.indexOf(q) !== -1 && v !== null && v !== undefined) {
-          return { value: [s.wall_ms, v], q: q, symbol: q === 'zero' ? 'circle' : 'none' };
+          return { value: [s.wall_ms, v], q: q, symbol: 'circle' };
         }
         return { value: [s.wall_ms, null] };
       });
@@ -273,13 +273,16 @@
     const axis = isCtx ? contextAxis() : { min: 0 };
     const specs = SERIES_SPECS[chartKey];
     const series = specs.map((spec, i) => ({
-      name: spec.name, type: 'line', data: [], showSymbol: true, symbol: 'none', symbolSize: 4,
-      connectNulls: false, sampling: 'lttb',
+      name: spec.name, type: isCtx ? 'line' : 'bar', data: [],
+      showSymbol: true, symbol: 'circle', symbolSize: 4,
+      barGap: '-100%', barMaxWidth: 12, barMinHeight: 1,
+      connectNulls: false,
       lineStyle: { color: spec.color, width: spec.width || 1, type: spec.dash ? spec.dash : 'solid' },
       itemStyle: { color: spec.color }
     }));
     return {
       animation: false,
+      series: series,
       grid: { left: 48, right: 18, top: 26, bottom: 58 },
       tooltip: {
         trigger: 'axis', axisPointer: { type: 'cross' },
@@ -317,7 +320,9 @@
       const dom = document.getElementById({gen: 'genChart', prefill: 'prefillChart', ctx: 'contextChart'}[key]);
       const chart = echarts.init(dom, 'dark');
       chart.setOption(baseOption(key));
-      chart.on('datazoom', function () { if (!_settingWindow) state.live = false; });
+      chart.on('datazoom', function () {
+        if (!_settingWindow) { state.live = false; syncLiveBtn(); }
+      });
       charts[key] = chart;
       new ResizeObserver(() => chart.resize()).observe(dom);
     });
@@ -460,15 +465,16 @@
         setActiveRange(btn);
         savePrefs();
         state.live = true;
+        syncLiveBtn();
         applyWindow();
       });
     });
     document.getElementById('liveBtn').addEventListener('click', function () {
       state.live = true; state.paused = false;
-      syncPauseBtn(); applyWindow();
+      syncPauseBtn(); syncLiveBtn(); applyWindow();
     });
     document.getElementById('pauseBtn').addEventListener('click', function () {
-      state.paused = !state.paused; syncPauseBtn();
+      state.paused = !state.paused; syncPauseBtn(); syncLiveBtn();
     });
     const locfBtn = document.getElementById('locfBtn');
     locfBtn.setAttribute('aria-pressed', String(state.locf));
@@ -508,11 +514,16 @@
     b.textContent = state.paused ? 'Resume' : 'Pause';
     b.classList.toggle('active', state.paused);
   }
+  function syncLiveBtn() {
+    const b = document.getElementById('liveBtn');
+    b.setAttribute('aria-pressed', String(state.live && !state.paused));
+  }
 
   // --- boot ---
   function init() {
     loadPrefs();
     wireControls();
+    syncLiveBtn();
     try {
       initCharts();
       renderPanels();

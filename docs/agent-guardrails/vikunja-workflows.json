@@ -1,0 +1,34 @@
+{
+  "targets": {
+    "orac-chess-explorer": {
+      "view_name": "Kanban",
+      "view_id": 16,
+      "ready": "To-Do",
+      "ready_id": 10,
+      "doing": "Doing",
+      "doing_id": 11,
+      "review": "Review",
+      "review_id": 19
+    },
+    "stackyard": {
+      "view_name": "Kanban",
+      "view_id": 68,
+      "ready": "To-Do",
+      "ready_id": 56,
+      "doing": "Doing",
+      "doing_id": 57,
+      "review": "Review",
+      "review_id": 59
+    },
+    "olmon": {
+      "view_name": "Kanban",
+      "view_id": 88,
+      "ready": "To-Do",
+      "ready_id": 76,
+      "doing": "Doing",
+      "doing_id": 77,
+      "review": "Review",
+      "review_id": 79
+    }
+  }
+}

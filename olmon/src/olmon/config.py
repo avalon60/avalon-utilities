@@ -126,6 +126,7 @@ class WebConfig:
     bind: str = '127.0.0.1'
     port: int = 8765
     retention_seconds: float = 86400.0
+    open_browser: bool = False
 
 
 def validate_config(telemetry: TelemetryConfig, web: WebConfig) -> None:
@@ -141,6 +142,8 @@ def validate_config(telemetry: TelemetryConfig, web: WebConfig) -> None:
     if not re.match(r'^https?://[^/\s]+$', telemetry.base):
         raise argparse.ArgumentTypeError(
             'Ollama host must be an HTTP(S) address, optionally including a port')
+    if web.open_browser and not web.enabled:
+        raise argparse.ArgumentTypeError('--open-browser requires --web')
     if web.enabled and not 0 < web.port < 65536:
         raise argparse.ArgumentTypeError('web port must be between 1 and 65535')
     if web.retention_seconds <= 0 or not math.isfinite(web.retention_seconds):

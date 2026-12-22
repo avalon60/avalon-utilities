@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>OLMON — Ollama Monitor</title>
-  <link rel="stylesheet" href="css/dashboard.css">
+  <link rel="stylesheet" href="css/dashboard.css?v=2">
 </head>
 <body>
   <header class="topbar">
@@ -24,7 +24,7 @@
         <button data-range="21600">6h</button>
         <button data-range="86400">24h</button>
       </div>
-      <button id="liveBtn" title="Return to the live view">Live</button>
+      <button id="liveBtn" aria-pressed="true" title="Return to the live view">Live</button>
       <button id="pauseBtn" title="Pause live scrolling without stopping telemetry">Pause</button>
       <button id="locfBtn" aria-pressed="true" title="Show or hide carried-forward (LOCF) throughput samples">LOCF</button>
       <button id="legendBtn" aria-pressed="true" title="Show or hide the chart legend">Legend</button>
@@ -70,7 +70,7 @@
         <dt class="context-key">┄ Context (LOCF)</dt><dd>Retained context estimate, independent of the throughput LOCF toggle and expiry.</dd>
         <dt>● Known zero</dt><dd>A confirmed zero at the baseline, not missing data.</dd>
         <dt>Gap · Unknown</dt><dd>No usable observation, expired throughput hold or disabled LOCF; never converted to zero.</dd>
-        <dt>~ Estimate prefix</dt><dd>Model context counts are estimates. The terminal also uses ~ for monochrome held values; web holds use dashed lines.</dd>
+        <dt>~ Estimate prefix</dt><dd>Model context counts are estimates. Throughput uses individual bars, with dimmer colours for LOCF; retained context uses dashed lines and markers. Confirmed zeros appear at the baseline.</dd>
         <dt>Empty history</dt><dd>No collected samples yet for this period. Collection continues while paused or disconnected.</dd>
       </dl>
       <p>LOCF = last observation carried forward. Throughput holds stop at request boundaries or configured expiry. Legend colours match the charts.</p>
@@ -82,6 +82,6 @@
   </footer>
 
   <script src="vendor/echarts.min.js"></script>
-  <script src="js/dashboard.js"></script>
+  <script src="js/dashboard.js?v=4"></script>
 </body>
 </html>

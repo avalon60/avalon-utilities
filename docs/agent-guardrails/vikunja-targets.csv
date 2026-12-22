@@ -1,0 +1,4 @@
+target_id,name,vikunja_url,project_id,read-only
+,Orac Chess Explorer,https://192.168.1.2:3456,3,
+,Stackyard,https://192.168.1.2:3456,16,
+,OLMON,https://192.168.1.2:3456,21,
