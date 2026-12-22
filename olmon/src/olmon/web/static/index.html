@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>OLMON — Ollama Monitor</title>
+  <link rel="stylesheet" href="css/dashboard.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">OLMON <small>Ollama monitor</small></div>
+    <div class="status">
+      <span id="online" class="pill">connecting…</span>
+      <span id="activity" class="pill">—</span>
+      <span id="freshness" class="pill">—</span>
+    </div>
+    <div class="ws" role="status" id="ws" title="WebSocket connection status">WS: connecting</div>
+    <nav class="controls" aria-label="Dashboard controls">
+      <div class="ranges" id="ranges" role="group" aria-label="History range">
+        <button data-range="300">5m</button>
+        <button data-range="900" class="active">15m</button>
+        <button data-range="3600">1h</button>
+        <button data-range="21600">6h</button>
+        <button data-range="86400">24h</button>
+      </div>
+      <button id="liveBtn" title="Return to the live view">Live</button>
+      <button id="pauseBtn" title="Pause live scrolling without stopping telemetry">Pause</button>
+      <button id="locfBtn" aria-pressed="true" title="Show or hide carried-forward (LOCF) throughput samples">LOCF</button>
+      <button id="legendBtn" aria-pressed="true" title="Show or hide the chart legend">Legend</button>
+      <button id="ctxBtn" title="Toggle adaptive / fixed context scale" aria-pressed="false">Adaptive</button>
+      <button id="csvBtn" title="Export the selected history range as CSV">CSV</button>
+      <button id="jsonBtn" title="Export the selected history range as JSON">JSON</button>
+    </nav>
+  </header>
+
+  <p id="dashboardError" role="alert" hidden>Charts could not start. Reload the page; check that bundled assets are available. Telemetry connection status is shown above.</p>
+  <main class="grid">
+    <section id="overview" class="panel" aria-label="Service overview"></section>
+    <section id="models" class="panel" aria-label="Loaded models"></section>
+    <section id="inference" class="panel" aria-label="Inference statistics"></section>
+    <section id="prefill" class="panel" aria-label="Prefill statistics"></section>
+    <section id="resources" class="panel" aria-label="System resources"></section>
+    <section class="panel charts" aria-label="History charts">
+      <details class="chart-wrap" open>
+        <summary>Generation throughput <span>t/s</span></summary>
+        <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+        <div class="chart" id="genChart" role="img" aria-label="Generation throughput history"></div>
+      </details>
+      <details class="chart-wrap" open>
+        <summary>Prefill throughput <span>t/s</span></summary>
+        <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+        <div class="chart" id="prefillChart" role="img" aria-label="Prefill throughput history"></div>
+      </details>
+      <details class="chart-wrap" open>
+        <summary>Context utilisation <span>%</span></summary>
+        <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+        <div class="chart" id="contextChart" role="img" aria-label="Context utilisation history"></div>
+      </details>
+    </section>
+    <aside id="chartLegend" class="panel legend" aria-label="Chart legend">
+      <h2>Chart legend</h2>
+      <dl>
+        <dt class="generation">━ Observed generation</dt><dd>Measured generation throughput, in tokens per second.</dd>
+        <dt class="prefill-key">━ Observed prefill</dt><dd>Measured prompt evaluation throughput.</dd>
+        <dt class="reconstruction">┄ Reconstructed prefill average</dt><dd>Reported average backfilled over the prefill interval; not a live measurement.</dd>
+        <dt class="context-key">━ Estimated context</dt><dd>Estimated used tokens as a percentage of model capacity.</dd>
+        <dt class="generation">┄ Generation (LOCF)</dt><dd>Last usable generation rate carried forward.</dd>
+        <dt class="prefill-key">┄ Prefill (LOCF)</dt><dd>Last usable prefill rate carried forward.</dd>
+        <dt class="context-key">┄ Context (LOCF)</dt><dd>Retained context estimate, independent of the throughput LOCF toggle and expiry.</dd>
+        <dt>● Known zero</dt><dd>A confirmed zero at the baseline, not missing data.</dd>
+        <dt>Gap · Unknown</dt><dd>No usable observation, expired throughput hold or disabled LOCF; never converted to zero.</dd>
+        <dt>~ Estimate prefix</dt><dd>Model context counts are estimates. The terminal also uses ~ for monochrome held values; web holds use dashed lines.</dd>
+        <dt>Empty history</dt><dd>No collected samples yet for this period. Collection continues while paused or disconnected.</dd>
+      </dl>
+      <p>LOCF = last observation carried forward. Throughput holds stop at request boundaries or configured expiry. Legend colours match the charts.</p>
+    </aside>
+  </main>
+
+  <footer class="foot">
+    <span id="footnote"></span>
+  </footer>
+
+  <script src="vendor/echarts.min.js"></script>
+  <script src="js/dashboard.js"></script>
+</body>
+</html>

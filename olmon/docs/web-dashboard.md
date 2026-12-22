@@ -1,0 +1,116 @@
+# OLMON web dashboard
+
+The web dashboard is an optional, read-only browser view of the same telemetry
+core that drives the terminal. It requires no internet connection at runtime:
+ECharts is bundled locally under `olmon/web/static/vendor/`.
+
+## Running
+
+```bash
+pip install ".[web]"
+olmon --web                                # http://127.0.0.1:8765
+olmon --web --port 9000                    # custom port
+olmon --web --bind 0.0.0.0 --port 8765     # expose to a trusted network
+olmon --web -i 2 --history-retention 43200 # faster refresh, 12 h of history
+```
+
+The server binds to `127.0.0.1` by default. Change `--bind` only when you
+intend to expose the dashboard, and prefer a trusted network.
+
+## Layout
+
+- **Top bar** — connection, activity and freshness pills, WebSocket status, and
+  the controls.
+- **Panels** — overview, loaded models, inference statistics, prefill
+  statistics and system resources.
+- **History charts** — three charts (generation, prefill, context utilisation)
+  on a shared time axis.
+
+## Controls
+
+| Control | Action |
+| --- | --- |
+| `5m / 15m / 1h / 6h / 24h` | Select the visible history range. |
+| `Live` | Return to the live (right-edge) view. |
+| `Pause` | Freeze live scrolling without stopping telemetry. |
+| `LOCF` | Show or hide carried-forward throughput samples. |
+| `Legend` | Show or hide the chart legend. |
+| `Adaptive` | Toggle the adaptive versus fixed context scale. |
+| `CSV` | Export the selected history range as CSV. |
+| `JSON` | Export the selected history range as JSON. |
+
+Chart preferences (range, LOCF, legend, adaptive context) are remembered in
+`localStorage`.
+
+## Charts and quality rendering
+
+The three charts are linked (`echarts.connect`) so a zoom or pan on one is
+mirrored on the others, and they share a time axis with `dataZoom` and LTTB
+sampling for large ranges.
+
+Each series is split by sample quality so the states stay visually distinct,
+matching the terminal:
+
+- Observed and calculated values are solid.
+- Carried-forward (LOCF) values form a separate dashed series labelled `(LOCF)`,
+  hidden when the `LOCF` control is off.
+- Reconstructed prefill averages form a separate series (purple).
+- Unknown samples are gaps, not zeros.
+
+## HTTP API
+
+Base path `/api/v1`. All endpoints are read-only.
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/v1/status` | Host and service reachability information. |
+| `GET /api/v1/models` | Loaded models and context estimates. |
+| `GET /api/v1/telemetry` | The latest fully interpreted snapshot. |
+| `GET /api/v1/history?limit=N` | The most recent `N` history samples (`N` between 1 and 100000). |
+| `WS /api/v1/stream` | Live telemetry stream (see below). |
+
+Static assets (`/`, `/css/dashboard.css`, `/js/dashboard.js`,
+`/vendor/echarts.min.js`) are served from the bundled `static` directory.
+
+## WebSocket stream protocol
+
+On connect, the server sends one `init` message with the current snapshot and
+retained history, then periodic `tick` messages:
+
+```jsonc
+{ "type": "init", "snapshot": { … }, "history": [ { … } ] }
+{ "type": "tick", "snapshot": { … }, "appended": { … }, "corrections": [ { … } ] }
+```
+
+- `appended` is the newly added sample for the cycle.
+- `corrections` are retrospective in-place updates (for example, prefill
+  reconstruction or LOCF carry) that the client merges into its history by
+  `wall_ms`.
+
+## Concurrency and backpressure
+
+- Collection runs in a single dedicated thread that is the sole mutator of the
+  telemetry engine; connecting or disconnecting clients never restart
+  collection or reset statistics.
+- Each client receives from a bounded, drop-on-overflow queue. A slow or
+  abandoned client is simply left behind and can never block collection or
+  accumulate an unbounded backlog.
+
+## Security
+
+- The dashboard issues no mutating calls; it cannot load or unload models or
+  change Ollama configuration.
+- Bind to `127.0.0.1` unless exposure is intentional.
+- No credentials are read, stored or displayed.
+
+
+### History key and chart sections
+
+The sidebar explains observed, reconstructed and carried-forward (LOCF) samples,
+retained context, known zero, unknown and unfilled history. The Legend control
+toggles both this key and chart legends. Throughput LOCF does not hide retained
+context. Collapse a chart with its heading; expand it with its Expand button.
+CSV and JSON exports use the currently displayed chart time window.
+The stream status is separate from Ollama availability; a connected dashboard
+can correctly show Ollama offline. Reconnection replaces history with the
+server's current retained buffer.

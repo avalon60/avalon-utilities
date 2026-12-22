@@ -1,0 +1,454 @@
+# OLMON — Ollama Monitor
+
+A read-only Linux monitor for Ollama: a rich terminal dashboard and an optional
+browser dashboard, both driven by one shared telemetry core. OLMON shows loaded
+models, inference throughput, prompt-evaluation (prefill) rates, estimated
+context utilisation and system resources. It never sends inference requests,
+loads or unloads models, or changes Ollama configuration.
+
+Author: Clive Bostock
+
+## Contents
+
+- [Features](#features)
+- [Requirements and installation](#requirements-and-installation)
+- [Quick start](#quick-start)
+- [Command-line options](#command-line-options)
+- [Terminal dashboard reference](#terminal-dashboard-reference)
+- [Web dashboard](#web-dashboard)
+- [Architecture](#architecture)
+- [Project layout](#project-layout)
+- [Testing](#testing)
+- [Packaging and release](#packaging-and-release)
+- [Security](#security)
+- [Limitations and out-of-scope](#limitations-and-out-of-scope)
+- [Troubleshooting](#troubleshooting)
+- [Licence](#licence)
+
+## Features
+
+- **Terminal dashboard** — a colour or monochrome, width-aware TUI. Requires
+  only the Python standard library; no third-party dependencies.
+- **Web dashboard** — an optional browser view (FastAPI + Uvicorn + WebSocket)
+  with three synchronised history charts rendered by a locally bundled ECharts.
+  No internet connection is needed at runtime.
+- **Shared telemetry core** — Ollama API polling, journal following, request
+  tracking, prefill reconstruction, LOCF, context estimation and history
+  management are implemented once and consumed by both presentations, so the
+  terminal and web views stay consistent.
+- **Honest unknowns** — unknown, zero, carried-forward and reconstructed
+  values are kept explicitly distinct in both the terminal and the web view.
+- **Configurable history retention** — bounded, in-memory history with a
+  time ceiling (default 24 h / 86400 s).
+- **Optional web dependencies** — the terminal never requires the web stack;
+  web mode is an installable extra.
+
+## Requirements and installation
+
+- Linux, Python 3.9 or later.
+- A reachable Ollama HTTP API.
+- For inference telemetry, a local `ollama` systemd unit and permission to read
+  its journal.
+- Optional NVIDIA `nvidia-smi` or AMD DRM/sysfs GPU statistics.
+
+Install the package and its optional web dependencies:
+
+```bash
+# Terminal only (standard library, no third-party dependencies)
+pip install .
+
+# Terminal + web dashboard
+pip install ".[web]"
+
+# Development (adds pytest and httpx)
+pip install ".[dev]"
+```
+
+Or install editable for local development:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[web,dev]"
+```
+
+The repository also retains the independent standalone `olmon.py` terminal monitor.
+It contains its own telemetry and rendering logic, including a detailed legend;
+it is not a launcher for the package. Use `python -m olmon` from an installed
+package or the `olmon` console command for packaged terminal and web modes.
+
+## Quick start
+
+```bash
+olmon                                  # Terminal dashboard (default host)
+olmon -i 2 -n 20                       # Two-second refresh, twenty samples
+olmon --host zen:11434                 # Select an API endpoint
+olmon --no-locf --no-legend            # Hide held samples and the legend
+
+olmon --web                            # Web dashboard on http://127.0.0.1:8765
+olmon --web --bind 0.0.0.0 --port 8765 # Bind to another interface
+```
+
+To run `python -m olmon`, use the installed package:
+
+```bash
+python -m olmon --help
+```
+
+Run OLMON on the machine hosting Ollama for complete inference and resource
+telemetry. For example `ssh zen` then `olmon`.
+
+## Command-line options
+
+```text
+usage: olmon [-h] [-i INTERVAL] [-n ITERATIONS] [--host HOST]
+             [--stale-after STALE_AFTER] [--no-locf] [--no-legend]
+             [--version] [--web] [--bind BIND] [--port PORT]
+             [--history-retention HISTORY_RETENTION]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `-h`, `--help` | — | Show the extended help (dashboard reference, legend, LOCF, keyboard controls, examples), then exit. |
+| `-i`, `--interval SECONDS` | 5 | Positive finite refresh delay in seconds; fractional values accepted. |
+| `-n`, `--iterations COUNT` | Unlimited | Exit after the specified positive integer number of display iterations. |
+| `--host HOST` | Auto-detected | Ollama HTTP(S) address, optionally including a port; no URL path. |
+| `--stale-after SECONDS` | Unlimited | Positive finite maximum age for eligible throughput holds. Omit for unlimited holding. |
+| `--no-locf` | Off | Start with held throughput samples hidden. |
+| `--no-legend` | Off | Start with the chart legend hidden. |
+| `--version` | — | Print the OLMON version and exit. |
+| `--web` | Off | Launch the optional web dashboard instead of the terminal. |
+| `--bind ADDRESS` | 127.0.0.1 | Web server listening address. |
+| `--port PORT` | 8765 | Web server listening port (1–65535). |
+| `--history-retention SECONDS` | 86400 | Maximum retained web history in seconds. |
+
+Host discovery checks `OLLAMA_HOST`, then the local
+`/etc/systemd/system/ollama.service` and its drop-in configuration files, then
+falls back to `127.0.0.1:11434`. A missing scheme is treated as HTTP. Wildcard
+bind addresses are normalised to localhost.
+
+## Terminal dashboard reference
+
+### Header and service status
+
+| Field | Meaning |
+| --- | --- |
+| OLMON / hostname | Host on which the monitor runs, not necessarily the API host. |
+| Clock | Local time on the monitor host. |
+| Ollama | Version returned by `/api/version`. |
+| URL | Configured Ollama API address. |
+| Refresh | Configured delay between display iterations. |
+| Sample | Display iteration number since launch. |
+| ONLINE / OFFLINE | Whether `/api/ps` returned a usable response. |
+
+The activity status is inferred from journal events and loaded models:
+
+| Status | Meaning |
+| --- | --- |
+| Loading model | No model listed and a recent loading message was observed. |
+| No model loaded | API reachable but no loaded models listed. |
+| Processing prompt | A tracked request is in the prompt phase. |
+| Generating | A tracked request has recent generation telemetry. |
+| Generation quiet; possible stall | Generation was observed but recent samples are missing. This is not proof of a stall. |
+| Activity unknown | Insufficient journal evidence to establish activity. |
+| Idle / activity unknown | No tracked prompt or generation request is active; idle is inferred, not guaranteed. |
+| Ollama unavailable | API unavailable or response invalid. |
+
+### Loaded models
+
+| Field | Meaning |
+| --- | --- |
+| Model name | Name/tag returned by `/api/ps`. |
+| Quant. | Quantisation level, such as Q4_K_M. |
+| Loaded | Reported model size in binary units (GiB, MiB). |
+| Allocation | GPU share of reported model size (`size_vram / size`), with the remainder shown as CPU. Not GPU utilisation. |
+| Context | Configured context capacity in tokens. |
+| Used | Estimated prompt plus generated tokens, with percentage of capacity. |
+| Last used | Retained context estimate, not a live measurement. |
+| Keep-alive | Time remaining until the API's reported model expiry, clamped to zero. |
+
+Context estimates come from runner messages, not a direct KV-cache occupancy
+counter. A model-specific estimate is only associated when exactly one model is
+loaded and the reported capacity matches. A `~` prefix indicates an estimate.
+Context is not equivalent to physical GPU memory usage.
+
+### Inference / token generation
+
+Inference is the process of evaluating a prompt and generating output. The
+journal follower identifies requests by runner stream (or PID fallback), slot
+and task. Active requests are shown individually; when none are active, the
+most recently updated tracked request is shown if available.
+
+| Field | Meaning |
+| --- | --- |
+| Journal | Follower status: following, unavailable, stopped or permission denied, or overflow with events lost. |
+| Runner / Slot / Task | Identifiers used to distinguish inference requests. |
+| State | Prompt, generating, complete or unknown, with a freshness label. |
+| CURRENT | Recent short-window generation rate (`tg_3s`) in tokens per second (t/s). |
+| LAST RATE | Last short-window generation rate when it is no longer fresh. |
+| 60s OBSERVED | Difference in generated token counts divided by elapsed time across retained samples around the last 60 seconds. Requires at least two usable samples; not a fixed 60-second average including idle time. |
+| REQUEST AVG | Runner-reported generation average (`tg`), updated by final evaluation timings when available. |
+| PEAK | Highest observed short-window generation rate since launch or reset. |
+| Tokens | Generated token count reported for the request. |
+| Duration | Elapsed time since the observed task start, while incomplete. Not pure decode duration. |
+| Last generation | Age of the last incremental generation observation. |
+| Request context | Estimated prompt plus generated tokens, with capacity and utilisation meter. |
+
+A generation observation is considered fresh for the status and CURRENT display
+for up to `max(15, 3 * interval)` seconds. This is independent of the chart
+LOCF threshold.
+
+### Prefill / prompt evaluation
+
+Prefill processes input tokens and prepares the attention cache before output
+generation (decode). Prefill throughput and decode throughput measure different
+operations and should not be treated as interchangeable.
+
+| Field | Meaning |
+| --- | --- |
+| LIVE EST. | Estimated prefill rate from successive incremental prompt-processing counters and journal timestamps, if supported by the runner. |
+| REPORTED AVG | Average prefill rate from the runner's prompt evaluation timing summary. |
+| PEAK OBSERVED | Highest incremental prefill estimate or reported average since launch or reset. |
+| Evaluated | Prompt token count in the timing summary. |
+| Prefill time | Prompt evaluation duration in seconds. |
+| Prompt position | Latest observed incremental `n_past` counter, if available. Not necessarily the number of newly evaluated tokens. |
+
+The average prefill rate is approximately evaluated tokens divided by prefill
+seconds. For example, 14,905 tokens in 41.12 seconds is about 362.5 t/s.
+
+A timing summary may only arrive after output generation completes. LIVE EST.
+can therefore remain N/A even while prompt processing is taking place. The
+monitor does not directly measure cache hits, cache reuse percentages or time to
+first token.
+
+### History charts
+
+The three rows share a timeline, oldest on the left and newest on the right.
+Up to 60 samples are retained for the terminal; narrow terminals show fewer. At
+the default five-second refresh delay, this represents roughly five minutes.
+
+| Row | Meaning | Scale |
+| --- | --- | --- |
+| Generation rate | Generation throughput; sums tracked generating requests when usable rates are available. | Zero to the highest displayed rate (minimum upper bound 1 t/s). |
+| Prefill rate | Prefill observations, held values and reconstructed averages. | Independent zero-based scale. |
+| Context usage | Estimated context utilisation; highest available active request estimate, or retained single-model estimate. | Adaptive percentage range based on visible estimates, minimum span 0.2 percentage points. |
+
+Because context is zoomed into the observed range, a tall blue bar does not
+necessarily mean the context is nearly full. Compare the numerical percentage
+and the range label.
+
+### Colours and symbols
+
+| Appearance | Meaning |
+| --- | --- |
+| Green bar | Generation throughput observation. |
+| Yellow/amber bar | Prefill throughput observation. |
+| Purple bar (`r` without colour) | Retrospectively reconstructed prefill average. |
+| Dimmed green bar | Held generation (LOCF). |
+| Dimmed yellow/amber bar | Held prefill (LOCF). |
+| Blue bar | Current context estimate. |
+| Dimmed blue bar | Estimated context (LOCF): last retained estimate, not a fresh measurement. |
+| `?` | No usable measurement for that sample. Not a value returned by Ollama and not necessarily inactivity. |
+| `_` | Zero throughput inferred from tracked phase or idle state; also used for zero context on a zero-based scale. |
+| `~` | LOCF chart sample when colour is disabled; before a model Used figure it denotes an estimate, and before the history percentage it denotes a retained or no-longer-current estimate. |
+| Blank (`[ ]` in legend) | History not yet populated. |
+
+Colour is disabled for non-interactive output, `TERM=dumb`, or when `NO_COLOR`
+is set. The legend appears below the history charts by default; press `H` to
+toggle it, or launch with `--no-legend`.
+
+### LOCF (Last Observation Carried Forward)
+
+LOCF retains an eligible last throughput observation when a fresh measurement is
+unavailable. It is enabled by default with no time limit. Held observations are
+visually distinct from fresh measurements; they are not proof of ongoing
+throughput.
+
+The implementation remains phase-aware. Known zero values and unavailable
+API/journal boundaries can interrupt prefill carry-forward. Press `L` to toggle
+the visibility of held throughput samples without clearing history, or start
+with `--no-locf`. Context retention is independent of this setting and of
+`--stale-after`. An explicit finite `--stale-after` limits eligible holds by age.
+
+### Why question marks appear
+
+A `?` is an unknown sample, not a zero. It can appear before the first
+observation, during prefill when incremental counters are unavailable, when a
+throughput hold expires, when LOCF is disabled, or when telemetry is
+unavailable. `N/A` in numerical fields likewise indicates unavailable
+information.
+
+### Retrospective prefill reconstruction
+
+When a final prompt timing summary arrives, OLMON attempts to backfill the
+relevant historical samples using the reported average. It anchors the window to
+an observed new-prompt event and checks that the estimated end is consistent with
+observed decoding or the summary arrival. Fresh measurements and known zero
+values are preserved. Unknown or held samples within the window may be replaced
+by purple reconstructed bars. Reconstruction is limited to retained history.
+
+### System resources
+
+| Field | Meaning |
+| --- | --- |
+| CPU | System-wide utilisation from successive `/proc/stat` readings. First reading may be N/A. |
+| System RAM | Used memory estimated as MemTotal minus MemAvailable, with total and percentage. |
+| NVIDIA GPU | GPU utilisation and temperature from `nvidia-smi`, when available. |
+| GPU VRAM | NVIDIA used and total VRAM, with percentage. |
+| AMD card | GPU busy percentage and temperature from DRM/sysfs where available. |
+| GPU memory | AMD reported used and total VRAM, with percentage. |
+
+Meters are blue below 80%, amber from 80% and red from 95%. GPU and CPU
+statistics describe the monitor host, not necessarily the API host. AMD unified
+memory can overlap system RAM; do not add the displayed totals to calculate
+physical memory usage.
+
+### Keyboard controls
+
+| Key | Action |
+| --- | --- |
+| Q | Quit. |
+| R | Reset tracked requests, history, context estimates and throughput peaks. Does not reset Ollama or unload models. |
+| L | Toggle throughput LOCF display without discarding history. |
+| H | Toggle chart legend without discarding history. |
+| Ctrl+C | Exit and restore terminal state. |
+
+## Web dashboard
+
+`olmon --web` starts a read-only browser dashboard on the same telemetry core.
+It binds to `127.0.0.1` by default. Open `http://127.0.0.1:8765` in a browser.
+
+- Live updates over a WebSocket stream; the page reconnects automatically.
+- Three synchronised history charts (generation, prefill, context) rendered with
+  a locally bundled ECharts — no internet dependency.
+- Overview, loaded models, request, prefill and status panels.
+- Time-range selection (5 m / 15 m / 1 h / 6 h / 24 h), live/pause, and
+  LOCF/legend/adaptive-context toggles.
+- CSV and JSON export of retained history.
+
+The web stack is optional: `pip install ".[web]"`. Do not expose the dashboard
+to untrusted networks. See [docs/web-dashboard.md](docs/web-dashboard.md) for
+the endpoint reference and dashboard behaviour.
+
+## Architecture
+
+OLMON is layered so that monitoring logic is written once and presented twice:
+
+- **Core** (`olmon.core`) — presentation-independent: Ollama API, journal
+  following, resource collection, history, and the `TelemetryEngine` that
+  produces a typed `Snapshot`.
+- **Terminal** (`olmon.terminal`) — composes a `Snapshot` into a width-aware
+  TUI.
+- **Web** (`olmon.web`) — a `TelemetryService` runs collection in a background
+  thread and broadcasts to FastAPI HTTP/WebSocket endpoints and a bundled
+  static dashboard.
+- **CLI** (`olmon.cli`) — parses arguments, validates configuration and runs
+  the selected mode.
+
+See [docs/architecture.md](docs/architecture.md) for the module map, data flow
+and quality model.
+
+## Project layout
+
+```text
+olmon/
+├── olmon.py                 # Independent standalone terminal monitor
+├── pyproject.toml           # Packaging, extras, entry point
+├── src/olmon/
+│   ├── __init__.py          # __version__
+│   ├── __main__.py          # python -m olmon
+│   ├── cli.py               # Argument parsing and mode dispatch
+│   ├── config.py            # Argument types, config dataclasses, validation
+│   ├── core/                # Shared, presentation-independent telemetry
+│   │   ├── models.py        # Quality, Snapshot and typed records
+│   │   ├── ollama_api.py    # Read-only /api/ps and /api/version
+│   │   ├── journal.py       # journalctl follower (bounded queue)
+│   │   ├── resources.py     # CPU, RAM, NVIDIA, AMD readings
+│   │   ├── history.py       # Bounded, time-retained sample buffer
+│   │   ├── formatting.py    # size / duration / expiry formatters
+│   │   └── telemetry.py     # TelemetryEngine: requests, LOCF, reconstruction
+│   ├── terminal/            # TUI presentation
+│   │   ├── controls.py      # Keyboard handling
+│   │   ├── dashboard.py     # Width-aware row composition
+│   │   └── renderer.py      # Snapshot -> dashboard lines
+│   └── web/                 # Optional web dashboard
+│       ├── server.py        # create_app / serve
+│       ├── service.py       # TelemetryService (collection thread, broadcast)
+│       ├── routes.py        # /api/v1 HTTP endpoints
+│       ├── websocket.py     # /api/v1/stream WebSocket
+│       └── static/          # index.html, css, js, bundled echarts
+└── tests/                   # pytest suite (no live Ollama/GPU required)
+```
+
+## Testing
+
+The test suite runs without a live Ollama service, a GPU or journal access. The
+telemetry core is exercised against stubbed API, journal and resource sources.
+
+```bash
+pip install ".[dev,web]"
+python -m pytest          # from the repository root
+```
+
+Coverage spans the telemetry engine (quality classification, prefill
+reconstruction, LOCF carry, chart rates, snapshots), the pure helpers
+(models, formatting, history, configuration), the terminal renderer, and the
+web service, HTTP API, static assets and WebSocket stream.
+
+## Packaging and release
+
+OLMON ships as a standard source distribution and wheel:
+
+```bash
+pip install build
+python -m build                 # produces dist/olmon-0.2.0.tar.gz and .whl
+```
+
+The `olmon` console script is provided via the `[project.scripts]` entry point.
+The web dashboard's static assets (including the bundled ECharts) are included
+as package data. Publication to PyPI is intentionally out of scope for the
+current work.
+
+## Security
+
+- **Read-only.** OLMON issues no mutating Ollama calls; it cannot load or unload
+  models or change configuration.
+- **Localhost by default.** Web mode binds to `127.0.0.1`. Use `--bind` only
+  when you intend to expose it, and prefer a trusted network.
+- **No secrets in the repository.** Credentials and connection configuration are
+  read from the environment or system configuration, never stored in source.
+
+## Limitations and out-of-scope
+
+- Journal parsing depends on runner message formats and may need updating for
+  different Ollama versions or backends.
+- History is transient and is not persisted across restarts.
+- `--host` changes only the API endpoint; journal, CPU, RAM and GPU readings are
+  still local. Run OLMON on the Ollama host for consistent telemetry.
+- Multi-host aggregation, SQLite persistence and PyPI publication are out of
+  scope.
+
+## Troubleshooting
+
+| Symptom | Checks |
+| --- | --- |
+| OFFLINE | Check the Ollama service and API address; try `curl http://127.0.0.1:11434/api/ps`. |
+| Journal unavailable or stopped | Check `journalctl -u ollama -n 20 --no-pager` and journal read permissions. |
+| API online but inference N/A | Verify the journal belongs to the monitored server and emits supported runner messages. |
+| Prefill question marks | Wait for a timing summary; incremental prefill counters may not be available. |
+| Dimmed blue context bars or `~` prefix | The last estimate is retained or the latest sample is unknown; no current estimate is available. |
+| Possible stall | Check last generation age and toggle LOCF off; inspect runner logs before concluding that inference is stalled. |
+| Missing GPU metrics | Check `nvidia-smi` or AMD sysfs support and permissions. |
+| Web mode won't start | Install the extra: `pip install ".[web]"`. |
+
+Useful read-only diagnostics:
+
+```bash
+systemctl status ollama
+journalctl -u ollama -f -o cat
+```
+
+## Licence
+
+Author: Clive Bostock. No licence is specified here; the author should select
+one before public redistribution.

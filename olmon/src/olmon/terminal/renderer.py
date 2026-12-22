@@ -1,0 +1,134 @@
+"""Compose terminal dashboard output from a shared telemetry snapshot.
+
+This module performs presentation only. All monitoring and statistical
+processing has already been done by the telemetry core, so terminal and web
+presentations remain consistent.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Optional
+
+from olmon.core.formatting import size
+from olmon.core.models import RequestInfo, Snapshot
+from olmon.terminal.dashboard import Dashboard
+
+
+def _fmt(value: Optional[float]) -> str:
+    """Format a rate for display, or ``N/A`` when unavailable."""
+    return f'{value:.1f} t/s' if isinstance(value, (int, float)) else 'N/A'
+
+
+def _number(value: Optional[int]) -> str:
+    """Format a token count, or ``N/A`` when unavailable."""
+    return f'{value:,}' if isinstance(value, int) else 'N/A'
+
+
+def _render_model(d: Dashboard, model: Any) -> None:
+    """Render one loaded model's identity and context estimate.
+
+    Args:
+        d: The dashboard being composed.
+        model: A :class:`ModelInfo` from the snapshot.
+    """
+    d.text(model.name, 'blue')
+    d.fields([
+        ('Quant.', model.quantization),
+        ('Loaded', size(model.size)),
+        ('Allocation', model.allocation or 'N/A'),
+    ])
+    capacity_text = f'{model.context_length:,} tokens' if model.context_length else 'N/A'
+    if model.context_used is not None and model.context_percent is not None:
+        used_text = f'~{model.context_used:,} ({model.context_percent:.2f}%)'
+    else:
+        used_text = 'Unknown'
+    used_label = 'Last used' if model.context_quality == 'retained' else 'Used'
+    d.fields([('Context', capacity_text), (used_label, used_text), ('Keep-alive', model.keep_alive)])
+
+
+def _render_request(d: Dashboard, req: RequestInfo) -> None:
+    """Render one inference request's throughput and prefill statistics.
+
+    Args:
+        d: The dashboard being composed.
+        req: A :class:`RequestInfo` from the snapshot.
+    """
+    live = req.label == 'live'
+    d.text(f'Runner {req.runner}  /  Slot {req.slot}  /  Task {req.task}  /  {req.state} ({req.label})', 'muted')
+    d.rates([
+        ('CURRENT' if live else 'LAST RATE', _fmt(req.current), 'green' if live else 'muted'),
+        ('60s OBSERVED', _fmt(req.rolling), 'blue'),
+        ('REQUEST AVG', _fmt(req.average), 'normal'),
+        ('PEAK', _fmt(req.peak), 'blue'),
+    ])
+    d.fields([
+        ('Tokens', _number(req.tokens)),
+        ('Duration', req.duration or 'N/A'),
+    ])
+    d.text('PREFILL / PROMPT EVALUATION', 'heading')
+    d.rates([
+        ('LIVE EST.', _fmt(req.prefill_live), 'amber'),
+        ('REPORTED AVG', _fmt(req.prefill_reported), 'normal'),
+        ('PEAK OBSERVED', _fmt(req.prefill_peak), 'blue'),
+    ])
+    d.fields([
+        ('Evaluated', _number(req.prompt_tokens)),
+        ('Prefill time', f'{req.prompt_seconds:.2f}s' if req.prompt_seconds is not None else 'N/A'),
+        ('Prompt position', _number(req.prompt_position)),
+    ])
+    d.text(f'Last generation: {req.last_age or "N/A"} | {req.attribution}', 'muted')
+    if req.context_used is not None and req.context_capacity and req.context_percent is not None:
+        d.meter('Request context', req.context_percent,
+                f'{req.context_used:,} / {req.context_capacity:,} (estimate)')
+
+
+def render(snapshot: Snapshot, width: int = 88, height: Optional[int] = None,
+           colour: bool = False, unicode: bool = False,
+           locf: bool = True, show_legend: bool = True,
+           stale_after: float = math.inf) -> list[str]:
+    """Compose the dashboard lines for one snapshot.
+
+    Args:
+        snapshot: The interpreted telemetry snapshot to render.
+        width: The terminal width in columns.
+        height: The terminal height in rows, when known.
+        colour: Whether ANSI colour is enabled.
+        unicode: Whether Unicode glyphs are supported.
+        locf: Whether carried-forward throughput samples are shown.
+        show_legend: Whether the chart legend is shown.
+        stale_after: Maximum hold age in seconds, shown in the LOCF hint.
+
+    Returns:
+        The composed dashboard lines, including the footer.
+    """
+    host = snapshot.host
+    d = Dashboard(width, colour, unicode)
+    d.header(host.hostname, host.clock,
+             f'Ollama {host.version} | {host.endpoint} | Refresh {host.refresh_interval:g}s | Sample {host.sample}')
+    d.text(f'{"ONLINE" if host.online else "OFFLINE"}  /  {host.activity}', host.activity_role)
+
+    d.section('LOADED MODELS', f'{len(snapshot.models)} loaded')
+    if not snapshot.models:
+        d.text('No model loaded' if host.online else 'Model information unavailable', 'muted')
+    for model in snapshot.models:
+        _render_model(d, model)
+
+    d.section('INFERENCE', f'Journal: {host.journal_status}')
+    if not snapshot.requests:
+        d.rates([('CURRENT', 'N/A', 'muted'), ('60s OBSERVED', 'N/A', 'muted'),
+                 ('REQUEST AVG', 'N/A', 'muted'), ('PEAK', 'N/A', 'muted')])
+        d.text('Waiting for a generation request in the Ollama journal.', 'muted')
+    else:
+        for req in snapshot.requests:
+            _render_request(d, req)
+
+    d.history_charts(snapshot.history, host.refresh_interval, locf=locf,
+                     show_legend=show_legend, context_scale=snapshot.context_scale,
+                     stale_after=stale_after)
+
+    d.section('SYSTEM RESOURCES', snapshot.shared_ram_warning)
+    for reading in snapshot.resources:
+        d.meter(reading.label, reading.value, reading.detail)
+    if snapshot.shared_ram_warning and len('SYSTEM RESOURCES') + len(snapshot.shared_ram_warning) + 4 > d.width:
+        d.text(snapshot.shared_ram_warning, 'muted')
+    return d.finish(height)
