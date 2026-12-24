@@ -3,6 +3,11 @@
 This class composes the plain-text and ANSI output. It renders data supplied
 by the renderer; it does not collect or compute telemetry.
 """
+# Author: clive
+# Date: 2026-12-24
+# Description: Render telemetry histories with explicit estimate provenance.
+# Codex-assisted modified.
+# Codex SDK reviewability guardrails followed.
 from __future__ import annotations
 
 import math
@@ -258,6 +263,7 @@ class Dashboard:
             ('~', self.style('~', 'muted'), 'Estimate prefix or monochrome held'),
             ('[ ]', self.style('[ ]', 'muted'), 'Unfilled history'),
         ]
+        self.text('Context: fresh estimate; LOCF: retained estimate; gaps: unknown.', 'muted')
         parts: list[str] = []
         used = 0
         for marker, styled, description in entries:

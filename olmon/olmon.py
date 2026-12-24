@@ -2,6 +2,8 @@
 # Author: Clive Bostock
 # Date: 2026-12-20
 # Description: Read-only Ollama monitor with a responsive terminal dashboard.
+# Codex-assisted modified.
+# Codex SDK reviewability guardrails followed.
 """OLMON: read-only Ollama terminal monitor."""
 from __future__ import annotations
 
@@ -167,6 +169,7 @@ class Monitor:
     """Track independently identified requests and local system readings."""
     def __init__(self, stale_after: float = math.inf, locf: bool = True,
                  show_legend: bool = True) -> None:
+        self.interval = 5
         self.show_legend = show_legend
         self.stale_after = stale_after
         self.locf = locf
@@ -174,7 +177,6 @@ class Monitor:
         self.requests: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.peak: Optional[float] = None
         self.prefill_peak: Optional[float] = None
-        self.prefill_pending: list[float] = []
         self.prefill_windows: list[tuple[float, float, float]] = []
         self.history_times: collections.deque[float] = collections.deque(maxlen=60)
         self.reconstructed: set[float] = set()
@@ -188,10 +190,22 @@ class Monitor:
         self.last_activity: Optional[float] = None
         self.loading_until = 0.0
         self.invocation = ''
+        try:
+            self.boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip().replace('-', '').lower()
+        except OSError:
+            self.boot_id = ''
+        self.evidence: dict[str, dict[str, Any]] = {}
+        self._evidence_revision = 0
+        self._current_evidence_revision = -1
+        self.context_boundaries: dict[float, tuple[Any, ...]] = {}
 
     def reset(self) -> None:
         """Reset accumulated observations without inventing request starts."""
         self.requests.clear()
+        self.evidence.clear()
+        self.context_boundaries.clear()
+        self._evidence_revision += 1
+        self.invocation = ''
         self.chart_since = time.monotonic()
         self.history.clear()
         self.history_times.clear()
@@ -204,19 +218,58 @@ class Monitor:
         self.context_model_since = 0.0
         self.peak = None
         self.prefill_peak = None
-        self.prefill_pending.clear()
         self.last_activity = None
 
-    def event(self, record: dict[str, Any]) -> None:
-        """Interpret known runner journal messages, retaining unknowns as unknown."""
+    def event(self, record: dict[str, Any], *, replay: bool = True) -> None:
+        """Retain validated source evidence and replay it in journal order.
+
+        Args:
+            record: Decoded journal evidence with local boot and source time.
+            replay: Rebuild request state immediately; snapshot ingestion batches
+                records before rebuilding once.
+        """
+        stamp = self._monotonic_stamp(record)
+        if (not self.boot_id or stamp is None or stamp < 0 or stamp > time.monotonic()
+                or record.get('_BOOT_ID') != self.boot_id
+                or not record.get('_SYSTEMD_INVOCATION_ID')):
+            return
+        identity = str(record.get('__CURSOR') or repr(sorted(record.items())))
+        if self.evidence.get(identity) != record:
+            self.evidence[identity] = dict(record)
+            self._evidence_revision += 1
+        if replay:
+            self._replay(stamp_limit=time.monotonic())
+
+    def _replay(self, stamp_limit: float) -> None:
+        """Rebuild operation state using only evidence available at a point."""
+        self.requests.clear()
+        self.invocation = ''
+        self.prefill_windows.clear()
+        self._current_evidence_revision = self._evidence_revision
+        for record in sorted(self.evidence.values(), key=lambda item: (
+                self._monotonic_stamp(item), str(item.get('__CURSOR', '')))):
+            if self._monotonic_stamp(record) <= stamp_limit:
+                self._apply_event(record)
+
+    def _apply_event(self, record: dict[str, Any]) -> None:
+        """Interpret a known runner journal message, retaining unknowns as unknown.
+
+        Args:
+            record: A decoded journal JSON record.
+        """
         message = record.get('MESSAGE', '')
         if not isinstance(message, str):
             return
-        now = time.monotonic()
+        now = self._monotonic_stamp(record)
+        if now is None or now < 0 or now > time.monotonic():
+            return
+        if record.get('_BOOT_ID') != self.boot_id:
+            return
         invocation = str(record.get('_SYSTEMD_INVOCATION_ID', ''))
+        if not invocation:
+            return
         if invocation and self.invocation and invocation != self.invocation:
             self.requests.clear()
-            self.prefill_pending.clear()
         if invocation:
             self.invocation = invocation
         if re.search(r'loading model|starting llama server|loading weights', message, re.I):
@@ -231,92 +284,227 @@ class Monitor:
         key = (stream, match.group(1), match.group(2))
         req = self.requests.get(key)
         if req is None:
-            req = {'state': 'unknown', 'start': None, 'samples': collections.deque(), 'updated': now}
+            req = {'state': 'unknown', 'start': None, 'samples': [], 'updated': now}
             self.requests[key] = req
         req['updated'] = now
+        if re.search(r'context[ _-]+shift|compaction|context[ _-]+reset', message, re.I):
+            # Keep a compatible anchor to infer unlogged generation at a shift.
+            previous_context = req.get('context')
+            previous_base = req.get('context_generation_base')
+            req['context'] = None
+            req['context_reset'] = True
+            req['samples'] = []
+            for field in ('context_stamp', 'prefill_sample', 'prefill_counter_kind',
+                          'prefill_live', 'prefill_last', 'cached_prefix'):
+                req.pop(field, None)
+            shift = re.search(
+                r'context shift, n_keep = (\d+), n_left = (\d+), n_discard = (\d+)', message)
+            if shift:
+                keep, left, discard = map(int, shift.groups())
+                if discard <= left:
+                    self._set_context(req, keep + left - discard, now)
+                    inferred = None
+                    if (req['state'] == 'generating'
+                            and isinstance(previous_context, int)
+                            and isinstance(previous_base, int)
+                            and keep + left >= previous_context):
+                        inferred = previous_base + keep + left - previous_context
+                        if inferred < req.get('tokens', 0):
+                            inferred = None
+                    # A shift can include generation after the last printed
+                    # counter. Unknown baselines cannot authorise new deltas.
+                    req['context_generation_base'] = inferred
         if 'processing task' in message:
             for field in ('current', 'last', 'prefill_live', 'prefill_last', 'prefill_sample'):
                 req.pop(field, None)
-            req.update(state='prompt', start=now)
+            reused = req.get('start') is not None
+            req.clear()
+            req.update(state='prompt', start=now, samples=[], updated=now, reused=reused,
+                       awaiting_prompt=True)
             req.pop('prefill_start', None)
             req.pop('decode_start', None)
         prompt = re.search(r'new prompt,\s*n_ctx_slot\s*=\s*(\d+).*?task\.n_tokens\s*=\s*(\d+)', message)
         if prompt:
-            req['prefill_start'] = now
-            req.update(state='prompt', capacity=int(prompt.group(1)), context=int(prompt.group(2)))
+            # A prompt boundary is sufficient to isolate an operation, even
+            # when the runner omitted the earlier processing-task message.
+            awaiting = req.get('awaiting_prompt', False)
+            reused = req.get('reused', False) or (req.get('start') is not None and not awaiting)
+            start = req.get('start') if awaiting else now
+            req.clear()
+            req.update(state='prompt', start=start, samples=[], updated=now,
+                       reused=reused, prefill_start=now)
+            req.update(state='prompt', capacity=int(prompt.group(1)),
+                       prompt_tokens=int(prompt.group(2)), context=None)
+        # Cache trace positions include retained and newly processed tokens.
+        # A first received nonzero trace cannot prove the initial prefix.
+        absolute = re.search(r'cached n_tokens\s*=\s*(\d+)', message)
+        restored = re.search(r'restored context checkpoint.*?n_past\s*=\s*(\d+)', message)
+        if req['state'] == 'prompt' and (absolute or restored):
+            position = int((absolute or restored).group(1))
+            if 'prefill_processed' not in req and position == 0:
+                req.setdefault('cached_prefix', position)
+            self._set_context(req, position, now)
         sample = re.search(r'n_gen\s*=\s*(\d+)\s*,\s*tg\s*=\s*([\d.]+)\s*t/s\s*,\s*tg_3s\s*=\s*([\d.]+)', message)
-        if sample:
+        if sample and req['state'] != 'complete':
+            if ('decode_start' not in req and not req.get('context_reset')
+                    and 'prompt_tokens' in req):
+                # Decode confirms prompt completion; rounded progress cannot.
+                self._set_context(req, req['prompt_tokens'], now)
+                req['context_generation_base'] = 0
             req.setdefault('decode_start', now)
             tokens, average, current = int(sample.group(1)), float(sample.group(2)), float(sample.group(3))
+            if tokens < req.get('tokens', 0):
+                req['samples'] = []
+                req['context'] = None
+                req['context_reset'] = True
             req.update(state='generating', tokens=tokens, average=average, current=current, last=now)
-            req['samples'].append((now, tokens))
+            self._append_sample(req, now, tokens)
             self.last_activity = now
             self.peak = max(self.peak or 0, current)
         # Runner timing summaries may arrive only after decoding completes.
         timing = re.search(r'prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens\s*\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)', message)
-        if timing:
+        if timing and not req.get('reused'):
             elapsed, count, rate = float(timing.group(1)), int(timing.group(2)), float(timing.group(3))
-            req.update(prompt_rate=rate, prompt_tokens=count, prompt_seconds=elapsed / 1000)
+            req.update(prompt_rate=rate, prompt_evaluated=count, prompt_seconds=elapsed / 1000)
             if count > 0 and elapsed > 0:
                 start = req.get('prefill_start')
                 end = start + elapsed / 1000 if start is not None else None
-                if end is not None and end <= min(now, req.get('decode_start', now)) + 0.1:
+                if (not req.get('reused') and end is not None
+                        and end <= min(now, req.get('decode_start', now))):
                     self.prefill_windows.append((start, end, rate))
-                else:
-                    self.prefill_pending.append(rate)
                 self.prefill_peak = max(self.prefill_peak or 0, rate)
-        # Current llama.cpp runners report prompt position and a cumulative
-        # processing rate in this form, including when we attach mid-request.
+        # Timing counters count new work; rounded progress includes the cache.
         live_prompt = re.search(
             r'prompt processing,\s*n_tokens\s*=\s*(\d+),\s*progress\s*=\s*([\d.]+),\s*t\s*=\s*([\d.]+)\s*s\s*/\s*([\d.]+)\s*tokens per second',
             message)
-        if live_prompt and req['state'] in ('prompt', 'unknown'):
+        if live_prompt and req['state'] == 'prompt':
             processed, progress_fraction, elapsed, reported_rate = live_prompt.groups()
             processed = int(processed)
+            self._progress_context(req, processed, float(progress_fraction), now)
             req.update(state='prompt', prefill_processed=processed,
-                       prompt_rate=float(reported_rate),
-                       prompt_progress=float(progress_fraction))
-            previous = req.get('prefill_sample')
-            try:
-                stamp = int(record.get('__MONOTONIC_TIMESTAMP')) / 1e6
-            except (TypeError, ValueError):
-                stamp = None
+                       prompt_rate=float(reported_rate), prompt_progress=float(progress_fraction))
+            previous = req.get('prefill_sample') if req.get('prefill_counter_kind') == 'position' else None
+            stamp = self._monotonic_stamp(record)
             if stamp is not None:
+                if previous and processed < previous[1]:
+                    req.pop('prefill_live', None)
+                    req.pop('prefill_last', None)
                 if previous and stamp > previous[0] and processed > previous[1]:
                     rate = (processed - previous[1]) / (stamp - previous[0])
                     req.update(prefill_live=rate, prefill_last=now)
-                    self.prefill_pending.append(rate)
+                    self.prefill_windows.append((previous[0], stamp, rate))
                     self.prefill_peak = max(self.prefill_peak or 0, rate)
                 req['prefill_sample'] = (stamp, processed)
+                req['prefill_counter_kind'] = 'position'
         # Some llama runners emit incremental prompt processing counters.
         progress = re.search(r'prompt processing progress.*?n_tokens\s*=\s*(\d+).*?n_past\s*=\s*(\d+)', message)
-        if progress and req['state'] in ('prompt', 'unknown'):
+        if progress and req['state'] == 'prompt':
             req['state'] = 'prompt'
             total, processed = map(int, progress.groups())
-            # n_tokens can be a batch count rather than a prompt total; use
-            # the independently reported context size for the denominator.
             req['prefill_processed'] = processed
-            previous = req.get('prefill_sample')
-            stamp = record.get('__MONOTONIC_TIMESTAMP')
-            try:
-                stamp = int(stamp) / 1e6
-            except (TypeError, ValueError):
-                stamp = None
+            self._set_context(req, processed, now)
+            previous = req.get('prefill_sample') if req.get('prefill_counter_kind') == 'past' else None
+            stamp = self._monotonic_stamp(record)
             if stamp is not None:
+                if previous and processed < previous[1]:
+                    req.pop('prefill_live', None)
+                    req.pop('prefill_last', None)
                 if previous and stamp > previous[0] and processed > previous[1]:
                     rate = (processed - previous[1]) / (stamp - previous[0])
                     req.update(prefill_live=rate, prefill_last=now)
-                    self.prefill_pending.append(rate)
+                    self.prefill_windows.append((previous[0], stamp, rate))
                     self.prefill_peak = max(self.prefill_peak or 0, rate)
                 req['prefill_sample'] = (stamp, processed)
+                req['prefill_counter_kind'] = 'past'
         final = re.search(r'(?<!prompt )eval time\s*=.*?/\s*(\d+)\s*tokens\s*\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)', message)
-        if final:
-            req['tokens'], req['average'] = int(final.group(1)), float(final.group(2))
+        if final and not req.get('reused'):
+            req['summary_tokens'], req['average'] = int(final.group(1)), float(final.group(2))
         if 'stop processing' in message or 'slot      release' in message:
             req['state'] = 'complete'
         for oldkey, old in list(self.requests.items()):
             if old['state'] == 'complete' and now - old['updated'] > 300:
                 del self.requests[oldkey]
+
+    @staticmethod
+    def _set_context(req: dict[str, Any], position: int, stamp: float) -> None:
+        """Anchor an attributable position without counting generation twice."""
+        capacity = req.get('capacity')
+        if not capacity or not 0 <= position <= capacity:
+            req['context'] = None
+            req.pop('context_stamp', None)
+            return
+        req.update(context=position, context_stamp=stamp,
+                   context_generation_base=req.get('tokens', 0))
+
+    @staticmethod
+    def _context_used(req: dict[str, Any]) -> Optional[int]:
+        """Add only generation attributable to the occupancy anchor."""
+        position = req.get('context')
+        if position is None or not req.get('capacity'):
+            return None
+        baseline = req.get('context_generation_base')
+        delta = max(0, req.get('tokens', 0) - baseline) if isinstance(baseline, int) else 0
+        return min(req['capacity'], max(0, position + delta))
+
+    def _progress_context(self, req: dict[str, Any], processed: int,
+                          fraction: float, stamp: float) -> None:
+        """Use compatible retained-prefix or rounded-progress evidence.
+
+        The two-decimal fraction has half a percent rounding uncertainty.
+        A decreasing counter or incompatible evidence breaks attribution.
+        """
+        total = req.get('prompt_tokens')
+        previous = req.get('prefill_processed', 0)
+        if processed < previous:
+            req['context'] = None
+            req['context_reset'] = True
+            req.pop('cached_prefix', None)
+            return
+        if not total or req.get('context_reset') or not 0 <= fraction <= 1:
+            return
+        approximate = round(total * fraction)
+        tolerance = total * 0.005 + 1
+        prefix = req.get('cached_prefix')
+        position = prefix + processed if prefix is not None else approximate
+        if (processed > position + tolerance or
+                abs(position - approximate) > tolerance):
+            req['context'] = None
+            req['context_reset'] = True
+            return
+        if prefix is None and fraction == 0:
+            # Rounded zero cannot establish an empty slot.
+            return
+        self._set_context(req, position, stamp)
+
+    @staticmethod
+    def _monotonic_stamp(record: dict[str, Any]) -> Optional[float]:
+        """Return the journal record's monotonic timestamp in seconds.
+
+        Args:
+            record: A decoded journal JSON record.
+
+        Returns:
+            The monotonic timestamp, or ``None`` when absent.
+        """
+        raw = record.get('__MONOTONIC_TIMESTAMP')
+        try:
+            return int(raw) / 1e6
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    @staticmethod
+    def _append_sample(req: dict[str, Any], now: float, tokens: int) -> None:
+        """Record a generated-token sample, keeping the last ~60 seconds.
+
+        Args:
+            req: The request record.
+            now: The current monotonic time.
+            tokens: The cumulative generated token count.
+        """
+        samples = req.setdefault('samples', [])
+        samples.append((now, tokens))
+        while len(samples) > 1 and samples[1][0] < now - 60:
+            samples.pop(0)
 
     def chart_rates(self, now: float, available: bool, loaded: bool,
                     journal_ok: bool) -> tuple[Optional[float], Optional[float], bool, bool]:
@@ -331,27 +519,43 @@ class Monitor:
         Returns:
             Decode rate, prefill rate, decode held, prefill held.
         """
-        pending = max(self.prefill_pending, default=None)
-        self.prefill_pending.clear()
         since, self.chart_since = self.chart_since, now
         if not available or not journal_ok:
             return None, None, False, False
         active = [r for r in self.requests.values() if r['state'] != 'complete']
         idle = not loaded or (bool(self.requests) and not active)
+
         def phase(state: str, value: str, stamp: str) -> tuple[Optional[float], bool]:
             requests = [r for r in active if r['state'] == state]
             if not loaded or idle:
                 return 0., False
             if not requests:
-                return (0., False) if active and all(r['state'] in ('prompt', 'generating') for r in active) else (None, False)
+                known = active and all(r['state'] in ('prompt', 'generating') for r in active)
+                return (0., False) if known else (None, False)
             if any(not isinstance(r.get(value), (int, float)) or
-                   now - r.get(stamp, -math.inf) >= self.stale_after for r in requests):
+                   now - r.get(stamp, -math.inf) >= min(self.stale_after, max(15, self.interval * 3)) for r in requests):
                 return None, False
             return sum(r[value] for r in requests), any(r[stamp] < since for r in requests)
+
         decode, decode_held = phase('generating', 'current', 'last')
         prefill, prefill_held = phase('prompt', 'prefill_live', 'prefill_last')
-        if pending is not None:
-            prefill, prefill_held = pending, False
+        if prefill == 0 and any(max(start, since) < min(end, now)
+                                for start, end, _ in self.prefill_windows):
+            prefill = None
+        if prefill == 0 and any(
+                since < self._monotonic_stamp(record) <= now
+                and re.search(r'new prompt|prompt processing|processing task',
+                              str(record.get('MESSAGE', '')))
+                for record in self.evidence.values()):
+            prefill = None
+        completed_observations = [r for r in self.requests.values()
+                                  if r['state'] == 'complete'
+                                  and since <= r.get('last', -math.inf) <= now
+                                  and isinstance(r.get('current'), (int, float))]
+        if completed_observations and not any(r['state'] == 'generating' for r in active):
+            latest = max(completed_observations, key=lambda request: request['last'])
+            decode = latest['current']
+            decode_held = False
         return decode, prefill, decode_held, prefill_held
 
     def reconstruct_prefill(self) -> None:
@@ -369,6 +573,14 @@ class Monitor:
                         self.reconstructed.add(stamp)
         self.prefill_windows.clear()
         self.reconstructed.intersection_update(self.history_times)
+        retained = set(self.history_times)
+        self.context_boundaries = {t: b for t, b in self.context_boundaries.items() if t in retained}
+        cutoff = (min(retained) if retained else time.monotonic()) - 300
+        self.evidence = {k: r for k, r in self.evidence.items()
+                         if self._monotonic_stamp(r) >= cutoff}
+        if len(self.evidence) > 20000:
+            newest = sorted(self.evidence.items(), key=lambda item: self._monotonic_stamp(item[1]))[-20000:]
+            self.evidence = dict(newest)
 
     def carry_reconstructed_prefill(self) -> None:
         """Extend reconstructed averages across unknown samples until a boundary.
@@ -390,6 +602,36 @@ class Monitor:
             if i == 0 and len(self.history) == self.history.maxlen:
                 self.prefill_hold_seed = last
         self.history_barriers.intersection_update(self.history_times)
+
+    def _select_context(
+            self, key: Optional[tuple[Any, ...]], boundary: float,
+            since: float) -> tuple[Optional[tuple[int, int]], bool, list[dict[str, Any]]]:
+        """Select context from an operation within the sampled model boundary.
+
+        The selected request supplies both the estimate and its freshness;
+        unrelated recent requests cannot refresh a retained winner.
+        """
+        if key is None or (key[3] and self.invocation != key[3]):
+            return None, False, []
+        candidates = [request for request in self.requests.values()
+                      if request['state'] in ('prompt', 'generating')
+                      and request.get('capacity') == key[2]
+                      and request.get('context') is not None
+                      and request.get('start') is not None
+                      and request['start'] >= boundary
+                      and request.get('context_stamp', -math.inf) >= boundary]
+        if not candidates:
+            return None, False, []
+
+        def used(request: dict[str, Any]) -> int:
+            return self._context_used(request)
+
+        selected = max(candidates, key=lambda request: (
+            used(request) / request['capacity'], request['context_stamp'], request['start']))
+        source = selected['context_stamp']
+        if isinstance(selected.get('context_generation_base'), int):
+            source = max(source, selected.get('last', -math.inf))
+        return (used(selected), selected['capacity']), source < since, candidates
 
     def resources(self) -> list[tuple[str, Optional[float], str]]:
         """Collect Linux CPU, RAM and available GPU utilisation."""
@@ -685,6 +927,7 @@ class Dashboard:
             ('~', self.style('~', 'muted'), 'Estimate prefix or monochrome held'),
             ('[ ]', self.style('[ ]', 'muted'), 'Unfilled history'),
         ]
+        self.text('Context: fresh estimate; LOCF: retained estimate; gaps: unknown.', 'muted')
         parts: list[str] = []
         used = 0
         for marker, styled, description in entries:
@@ -718,6 +961,7 @@ def render(m: Monitor, journal: Journal, base: str, iteration: int, interval: fl
            width: int = 88, height: Optional[int] = None,
            colour: bool = False, unicode: bool = False) -> list[str]:
     """Collect a snapshot and compose the dashboard lines."""
+    m.interval = interval
     while True:
         try:
             m.event(journal.events.get_nowait())
@@ -746,38 +990,43 @@ def render(m: Monitor, journal: Journal, base: str, iteration: int, interval: fl
         and isinstance(r.get('current'), (int, float))
     ]
     current = sum(r['current'] for r in fresh_requests) if fresh_requests and available and models else None
-    estimates = [
-        (r, min(r['capacity'], max(0, r['context'] + r.get('tokens', 0))), r['capacity'])
-        for _, r in active
-        if isinstance(r.get('capacity'), int) and r['capacity'] > 0
-        and r.get('context') is not None
-        and (any(r is fresh for fresh in fresh_requests) or
-             (r['state'] == 'prompt' and now - r['updated'] < max(15, interval * 3)))
-    ] if available and models else []
     model = models[0] if available and len(models) == 1 and isinstance(models[0], dict) else None
     key = (model.get('name'), model.get('digest'), model.get('context_length'), m.invocation) if model else None
     if key != m.context_model:
-        if m.context_model is not None:
+        if m.context_model is not None and (key is None or key[:3] != m.context_model[:3]):
             m.context_model_since = now
         m.context_model = key
-        m.last_context = None
-    if key is None:
-        m.last_context = None
-    matching = [(used, cap) for req, used, cap in estimates
-                if key is not None and cap == key[2] and req['updated'] >= m.context_model_since]
-    live_context = max(matching, key=lambda item: item[0] / item[1]) if matching else None
-    if live_context is not None:
-        m.last_context = live_context
-    # Preserve a clearly identified last observation, never claim it is live.
-    context_stale = False
-    if estimates:
-        context_percent = max(100. * used / cap for _, used, cap in estimates)
-    elif m.last_context is not None:
-        used, cap = m.last_context
-        context_percent = 100. * used / cap
-        context_stale = True
-    else:
-        context_percent = None
+    live_context, context_stale, candidates = m._select_context(
+        key if journal.status == 'following' else None,
+        m.context_model_since, m.chart_since)
+    m.last_context = live_context
+    estimates = [(r, r['context'], r['capacity']) for r in candidates]
+    context_percent = (100. * live_context[0] / live_context[1]
+                       if live_context is not None else None)
+    # Correct retained context at source time, preserving each model boundary.
+    m.context_boundaries[now] = (key, m.context_model_since, journal.status == 'following')
+    previous = m.history_times[0] if m.history_times else now
+    ordered = iter(sorted(m.evidence.values(), key=lambda item: (
+        m._monotonic_stamp(item), str(item.get('__CURSOR', '')))))
+    upcoming = next(ordered, None)
+    m.requests.clear()
+    m.invocation = ''
+    m.prefill_windows.clear()
+    for index, stamp in enumerate(m.history_times):
+        while upcoming is not None and m._monotonic_stamp(upcoming) <= stamp:
+            m._apply_event(upcoming)
+            upcoming = next(ordered, None)
+        boundary = m.context_boundaries.get(stamp)
+        value, held = None, False
+        if boundary:
+            position, held, _ = m._select_context(
+                boundary[0] if boundary[2] else None, boundary[1], previous)
+            if position is not None:
+                value = 100. * position[0] / position[1]
+        decode, _, _, prefill, dh, ph = m.history[index]
+        m.history[index] = (decode, value, held, prefill, dh, ph)
+        previous = stamp
+    m._replay(now)
     if not available:
         state = 'Ollama unavailable'
     elif not models:
@@ -813,7 +1062,7 @@ def render(m: Monitor, journal: Journal, base: str, iteration: int, interval: fl
         if key is not None and m.last_context is not None:
             used, cap = m.last_context
             used_text = f'~{used:,} ({100. * used / cap:.2f}%)'
-            if live_context is None:
+            if context_stale:
                 used_label = 'Last used'
         d.fields([('Context', capacity_text), (used_label, used_text), ('Keep-alive', expiry(model.get('expires_at')))])
     d.section('INFERENCE', f'Journal: {journal.status}')
@@ -841,16 +1090,16 @@ def render(m: Monitor, journal: Journal, base: str, iteration: int, interval: fl
         d.rates([('LIVE EST.', fmt(req.get('prefill_live') if live else None), 'amber'),
                  ('REPORTED AVG', fmt(req.get('prompt_rate')), 'normal'),
                  ('PEAK OBSERVED', fmt(m.prefill_peak), 'blue')])
-        prompt_tokens = req.get('prompt_tokens')
+        prompt_tokens = req.get('prompt_evaluated')
         prompt_seconds = req.get('prompt_seconds')
-        processed = req.get('prefill_processed')
+        processed = req.get('context')
         d.fields([('Evaluated', f'{prompt_tokens:,}' if prompt_tokens is not None else 'N/A'),
                   ('Prefill time', f'{prompt_seconds:.2f}s' if prompt_seconds is not None else 'N/A'),
                   ('Prompt position', f'{processed:,}' if processed is not None else 'N/A')])
         attribution = 'Single-model context inferred' if key is not None and any(req is r and cap == key[2] for r, _, cap in estimates) else 'Model attribution unknown'
         d.text(f'Last generation: {duration(age) + " ago" if age is not None else "N/A"} | {attribution}', 'muted')
         if req.get('capacity') and req.get('context') is not None:
-            context = req['context'] + req.get('tokens', 0)
+            context = m._context_used(req)
             d.meter('Request context', 100 * context / req['capacity'], f'{context:,} / {req["capacity"]:,} (estimate)')
     # Every chart sample shares the same refresh time; missing rates remain unknown.
     decode, prefill, decode_held, prefill_held = m.chart_rates(now, available, bool(models), journal.status == 'following')
@@ -916,8 +1165,8 @@ def main() -> int:
               PEAK OBSERVED Highest recorded prefill rate since reset.
               Evaluated     Number of prompt tokens reported as evaluated.
               Prefill time  Reported prompt evaluation duration.
-              Prompt position  Latest reported prompt processing position.
-              Request context  Estimated prompt plus generated token occupancy.
+              Prompt position  Latest attributable occupancy estimate, including cache.
+              Request context  Estimated occupied tokens from cache, progress and generation deltas.
               Model attribution is inferred only when a suitable single loaded
               model can be identified; otherwise it is reported as unknown.
 
@@ -934,7 +1183,7 @@ def main() -> int:
               Bright green   Observed generation
               Bright yellow  Observed prefill
               Purple         Reconstructed prefill average
-              Bright blue    Estimated context
+              Bright blue    Fresh telemetry-derived context estimate
               Dim green      Held generation (LOCF)
               Dim yellow     Held prefill (LOCF)
               Dim blue       Estimated context (LOCF)

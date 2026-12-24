@@ -251,10 +251,10 @@
     prefill: [
       { name: 'Observed prefill', color: COLORS.amber, q: ['observed', 'zero', 'calculated'], width: 2 },
       { name: 'Prefill (LOCF)', color: COLORS.amberDim, q: ['carried_forward'], dash: [4, 3] },
-      { name: 'Reconstructed prefill', color: COLORS.purple, q: ['reconstructed'], dash: [2, 2] }
+      { name: 'Reconstructed prefill average', color: COLORS.purple, q: ['reconstructed'], dash: [2, 2] }
     ],
     ctx: [
-      { name: 'Context estimate', color: COLORS.blue, q: ['observed'], width: 2 },
+      { name: 'Estimated context', color: COLORS.blue, q: ['calculated', 'observed', 'zero'], width: 2 },
       { name: 'Context (LOCF)', color: COLORS.blueDim, q: ['carried_forward'], dash: [4, 3] }
     ]
   };
@@ -324,8 +324,8 @@
               const unit = isCtx ? '%' : ' t/s';
               const quality = p.data?.q;
               const basis = quality === 'zero' ? 'confirmed zero'
-                : quality === 'carried_forward' ? 'held value'
-                : isCtx ? 'point-in-time estimate'
+                : quality === 'carried_forward' ? (isCtx ? 'retained estimate (LOCF)' : 'held value (LOCF)')
+                : isCtx ? 'fresh telemetry-derived estimate'
                 : chartKey === 'gen' ? 'runner rolling rate'
                 : quality === 'reconstructed' ? 'reported prompt average'
                 : 'active-phase counter rate';

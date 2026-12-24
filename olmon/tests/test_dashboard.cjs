@@ -315,3 +315,32 @@ test('The acknowledgement dialog is dismissed by the OK button and by Escape', (
   d.dispatchKeydown('Escape'); // no-op once already dismissed
   assert.equal(d.elements.get('exportDialog').hidden, true);
 });
+
+test('Fresh calculated context stays solid and exports its provenance', () => {
+  const d = dashboard();
+  const now = Date.now();
+  const fresh = {wall_ms: now - 1000, generation: 0, generation_quality: 'zero',
+    prefill: 300, prefill_quality: 'observed', context: 23, context_quality: 'calculated'};
+  const held = {...fresh, wall_ms: now, context_quality: 'carried_forward'};
+  const snap = snapshot();
+  snap.models = [{name: 'zen', context_length: 153600, context_used: 35328,
+    context_percent: 23, context_quality: 'estimated'}];
+  send(d.sockets[0], {type: 'init', snapshot: snap, history: [fresh, held]});
+  const ctx = d.charts.find(c => c.id === 'contextChart');
+  const base = ctx.options.find(o => o.series?.some(s => s.lineStyle));
+  const solidIndex = base.series.findIndex(s => s.lineStyle.type === 'solid');
+  const dashedIndex = base.series.findIndex(s => Array.isArray(s.lineStyle.type));
+  const series = latestSeries(ctx);
+  assert.equal(series[solidIndex].data.find(p => p.value[1] !== null).q, 'calculated');
+  assert.equal(series[dashedIndex].data.find(p => p.value[1] !== null).q, 'carried_forward');
+  const formatter = ctx.options.find(o => o.tooltip?.formatter).tooltip.formatter;
+  assert.match(formatter([{axisValue: now, value: [now, 23], data: {q: 'calculated'},
+    color: '#58a6ff', seriesName: 'Estimated context'}]), /calculated.*fresh telemetry-derived estimate/);
+  d.elements.get('jsonBtn').listeners.click();
+  d.elements.get('csvBtn').listeners.click();
+  const json = [...d.downloads].find(([name]) => name.endsWith('.json'))[1];
+  const csv = [...d.downloads].find(([name]) => name.endsWith('.csv'))[1];
+  assert.equal(JSON.parse(json).samples[0].context_quality, 'calculated');
+  assert.match(csv, /,23,calculated/);
+  assert.match(csv, /,23,carried_forward/);
+});

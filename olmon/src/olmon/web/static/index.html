@@ -92,12 +92,12 @@
       <h2>Chart legend</h2>
       <dl>
         <dt class="generation">━ Observed generation</dt><dd>Runner-reported rolling generation rate, in tokens per second.</dd>
-        <dt class="prefill-key">━ Observed prefill</dt><dd>Prompt counter change divided by elapsed journal time, in active-phase tokens per second.</dd>
+        <dt class="prefill-key">━ Observed prefill</dt><dd>Newly processed prompt counter change divided by elapsed source journal time, in active-phase tokens per second. Cached tokens are excluded.</dd>
         <dt class="reconstruction">┄ Reconstructed prefill average</dt><dd>Runner-reported prompt evaluation average attributed to an eligible historical interval. A partial interval retains the full active-phase rate.</dd>
-        <dt class="context-key">━ Estimated context</dt><dd>Estimated used tokens as a percentage of model capacity.</dd>
+        <dt class="context-key">━ Estimated context</dt><dd>Fresh telemetry-derived occupancy estimate as a percentage of slot capacity (solid blue). Cache positions include the retained prefix; rounded progress gives an approximate position. Prompt length alone is planned work, not occupied context.</dd>
         <dt class="generation">┄ Generation (LOCF)</dt><dd>Last usable generation rate carried forward.</dd>
         <dt class="prefill-key">┄ Prefill (LOCF)</dt><dd>Last usable prefill rate carried forward.</dd>
-        <dt class="context-key">┄ Context (LOCF)</dt><dd>Retained context estimate, independent of the throughput LOCF toggle and expiry.</dd>
+        <dt class="context-key">┄ Context (LOCF)</dt><dd>Previous attributable occupancy estimate carried forward (dashed blue), independent of the throughput LOCF toggle and expiry. A reset or broken attribution leaves a gap.</dd>
         <dt>● Known zero</dt><dd>A confirmed zero at the baseline, not missing data.</dd>
         <dt>Gap · Unknown</dt><dd>No usable observation, expired throughput hold or disabled LOCF; never converted to zero.</dd>
         <dt>~ Estimate prefix</dt><dd>Model context counts are estimates. Throughput uses individual bars, with dimmer colours for LOCF; retained context uses dashed lines and markers. Confirmed zeros appear at the baseline.</dd>

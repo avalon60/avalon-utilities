@@ -61,7 +61,9 @@ sample using the selected preset.
 Each series is split by sample quality so the states stay visually distinct,
 matching the terminal:
 
-- Observed and calculated values use solid colours.
+- Observed throughput and fresh calculated context estimates use solid colours.
+  Context retains legacy `observed` values for compatibility; new estimates
+  export as `calculated`. Rounded progress does not prove completion or zero.
 - Carried-forward (LOCF) throughput uses dimmer bars labelled `(LOCF)`.
   The `LOCF` control hides those bars. Retained context uses a dashed series
   with markers and stays visible.

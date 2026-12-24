@@ -96,7 +96,7 @@ Every numeric series carries a `Quality`:
 | Quality | Meaning |
 | --- | --- |
 | `OBSERVED` | A fresh source observation or a prefill rate measured from counter changes and elapsed journal time. |
-| `CALCULATED` | Derived from observed values. |
+| `CALCULATED` | Fresh telemetry-derived context estimate; derived from attributable positions, progress or generation deltas. |
 | `RECONSTRUCTED` | A retrospective prefill average backfilled into history. |
 | `CARRIED_FORWARD` | A held value (LOCF), distinct from a fresh observation. |
 | `ZERO` | A confirmed zero, distinct from unknown. |

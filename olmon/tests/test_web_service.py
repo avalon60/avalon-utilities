@@ -142,8 +142,9 @@ def test_tick_broadcasts_event_time_corrections(
     assert corrected['generation'] == 25.0
     assert corrected['prefill'] == 80.0
     assert corrected['prefill_quality'] == Quality.RECONSTRUCTED
-    assert corrected['context'] == 100.0 * 220 / 8192
-    assert corrected['context_quality'] == Quality.OBSERVED
+    # Decode confirms completion and rebases the planned 160-token prompt.
+    assert corrected['context'] == 100.0 * 260 / 8192
+    assert corrected['context_quality'] == Quality.CALCULATED
     assert corrected == svc.history_dicts()[1]
 
 

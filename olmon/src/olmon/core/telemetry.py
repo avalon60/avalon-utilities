@@ -9,6 +9,11 @@ The engine is independent of any presentation layer: it does not import or
 emit terminal rendering, ANSI sequences, HTML, JavaScript or web framework
 components.
 """
+# Author: clive
+# Date: 2026-12-24
+# Description: Interpret source-time request telemetry for both dashboards.
+# Codex-assisted modified.
+# Codex SDK reviewability guardrails followed.
 from __future__ import annotations
 
 import datetime as dt
@@ -190,13 +195,32 @@ class TelemetryEngine:
             self.requests[key] = req
         req['updated'] = now
         if re.search(r'context[ _-]+shift|compaction|context[ _-]+reset', message, re.I):
-            # These boundaries establish invalidation, not replacement occupancy.
+            # Keep a compatible anchor to infer unlogged generation at a shift.
+            previous_context = req.get('context')
+            previous_base = req.get('context_generation_base')
             req['context'] = None
             req['context_reset'] = True
             req['samples'] = []
             for field in ('context_stamp', 'prefill_sample', 'prefill_counter_kind',
-                          'prefill_live', 'prefill_last'):
+                          'prefill_live', 'prefill_last', 'cached_prefix'):
                 req.pop(field, None)
+            shift = re.search(
+                r'context shift, n_keep = (\d+), n_left = (\d+), n_discard = (\d+)', message)
+            if shift:
+                keep, left, discard = map(int, shift.groups())
+                if discard <= left:
+                    self._set_context(req, keep + left - discard, now)
+                    inferred = None
+                    if (req['state'] == 'generating'
+                            and isinstance(previous_context, int)
+                            and isinstance(previous_base, int)
+                            and keep + left >= previous_context):
+                        inferred = previous_base + keep + left - previous_context
+                        if inferred < req.get('tokens', 0):
+                            inferred = None
+                    # A shift can include generation after the last printed
+                    # counter. Unknown baselines cannot authorise new deltas.
+                    req['context_generation_base'] = inferred
         if 'processing task' in message:
             for field in ('current', 'last', 'prefill_live', 'prefill_last', 'prefill_sample'):
                 req.pop(field, None)
@@ -218,18 +242,28 @@ class TelemetryEngine:
                        reused=reused, prefill_start=now)
             req.update(state='prompt', capacity=int(prompt.group(1)),
                        prompt_tokens=int(prompt.group(2)), context=None)
+        # Cache trace positions include retained and newly processed tokens.
+        # A first received nonzero trace cannot prove the initial prefix.
+        absolute = re.search(r'cached n_tokens\s*=\s*(\d+)', message)
+        restored = re.search(r'restored context checkpoint.*?n_past\s*=\s*(\d+)', message)
+        if req['state'] == 'prompt' and (absolute or restored):
+            position = int((absolute or restored).group(1))
+            if 'prefill_processed' not in req and position == 0:
+                req.setdefault('cached_prefix', position)
+            self._set_context(req, position, now)
         sample = re.search(r'n_gen\s*=\s*(\d+)\s*,\s*tg\s*=\s*([\d.]+)\s*t/s\s*,\s*tg_3s\s*=\s*([\d.]+)', message)
         if sample and req['state'] != 'complete':
-            if ('decode_start' not in req and req.get('context') is None
-                    and not req.get('context_reset') and 'prefill_start' in req):
-                # Decode establishes that the request's prompt has been evaluated.
-                # Its length estimates occupancy when no absolute position was logged.
-                req.update(context=req['prompt_tokens'], context_stamp=now)
+            if ('decode_start' not in req and not req.get('context_reset')
+                    and 'prompt_tokens' in req):
+                # Decode confirms prompt completion; rounded progress cannot.
+                self._set_context(req, req['prompt_tokens'], now)
+                req['context_generation_base'] = 0
             req.setdefault('decode_start', now)
             tokens, average, current = int(sample.group(1)), float(sample.group(2)), float(sample.group(3))
             if tokens < req.get('tokens', 0):
                 req['samples'] = []
                 req['context'] = None
+                req['context_reset'] = True
             req.update(state='generating', tokens=tokens, average=average, current=current, last=now)
             self._append_sample(req, now, tokens)
             self.last_activity = now
@@ -238,7 +272,7 @@ class TelemetryEngine:
         timing = re.search(r'prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens\s*\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)', message)
         if timing and not req.get('reused'):
             elapsed, count, rate = float(timing.group(1)), int(timing.group(2)), float(timing.group(3))
-            req.update(prompt_rate=rate, prompt_tokens=count, prompt_seconds=elapsed / 1000)
+            req.update(prompt_rate=rate, prompt_evaluated=count, prompt_seconds=elapsed / 1000)
             if count > 0 and elapsed > 0:
                 start = req.get('prefill_start')
                 end = start + elapsed / 1000 if start is not None else None
@@ -246,13 +280,14 @@ class TelemetryEngine:
                         and end <= min(now, req.get('decode_start', now))):
                     self.prefill_windows.append((start, end, rate, Quality.RECONSTRUCTED, (invocation, *key, req.get('start'))))
                 self.prefill_peak = max(self.prefill_peak or 0, rate)
-        # Current llama.cpp runners report prompt position and a cumulative processing rate.
+        # Timing counters count new work; rounded progress includes the cache.
         live_prompt = re.search(
             r'prompt processing,\s*n_tokens\s*=\s*(\d+),\s*progress\s*=\s*([\d.]+),\s*t\s*=\s*([\d.]+)\s*s\s*/\s*([\d.]+)\s*tokens per second',
             message)
         if live_prompt and req['state'] == 'prompt':
             processed, progress_fraction, elapsed, reported_rate = live_prompt.groups()
             processed = int(processed)
+            self._progress_context(req, processed, float(progress_fraction), now)
             req.update(state='prompt', prefill_processed=processed,
                        prompt_rate=float(reported_rate), prompt_progress=float(progress_fraction))
             previous = req.get('prefill_sample') if req.get('prefill_counter_kind') == 'position' else None
@@ -274,8 +309,7 @@ class TelemetryEngine:
             req['state'] = 'prompt'
             total, processed = map(int, progress.groups())
             req['prefill_processed'] = processed
-            req['context'] = processed
-            req['context_stamp'] = now
+            self._set_context(req, processed, now)
             previous = req.get('prefill_sample') if req.get('prefill_counter_kind') == 'past' else None
             stamp = self._monotonic_stamp(record)
             if stamp is not None:
@@ -297,6 +331,57 @@ class TelemetryEngine:
         for oldkey, old in list(self.requests.items()):
             if old['state'] == 'complete' and now - old['updated'] > 300:
                 del self.requests[oldkey]
+
+    @staticmethod
+    def _set_context(req: dict[str, Any], position: int, stamp: float) -> None:
+        """Anchor an attributable position without counting generation twice."""
+        capacity = req.get('capacity')
+        if not capacity or not 0 <= position <= capacity:
+            req['context'] = None
+            req.pop('context_stamp', None)
+            return
+        req.update(context=position, context_stamp=stamp,
+                   context_generation_base=req.get('tokens', 0))
+
+    @staticmethod
+    def _context_used(req: dict[str, Any]) -> Optional[int]:
+        """Add only generation attributable to the occupancy anchor."""
+        position = req.get('context')
+        if position is None or not req.get('capacity'):
+            return None
+        baseline = req.get('context_generation_base')
+        delta = max(0, req.get('tokens', 0) - baseline) if isinstance(baseline, int) else 0
+        return min(req['capacity'], max(0, position + delta))
+
+    def _progress_context(self, req: dict[str, Any], processed: int,
+                          fraction: float, stamp: float) -> None:
+        """Use compatible retained-prefix or rounded-progress evidence.
+
+        The two-decimal fraction has half a percent rounding uncertainty.
+        A decreasing counter or incompatible evidence breaks attribution.
+        """
+        total = req.get('prompt_tokens')
+        previous = req.get('prefill_processed', 0)
+        if processed < previous:
+            req['context'] = None
+            req['context_reset'] = True
+            req.pop('cached_prefix', None)
+            return
+        if not total or req.get('context_reset') or not 0 <= fraction <= 1:
+            return
+        approximate = round(total * fraction)
+        tolerance = total * 0.005 + 1
+        prefix = req.get('cached_prefix')
+        position = prefix + processed if prefix is not None else approximate
+        if (processed > position + tolerance or
+                abs(position - approximate) > tolerance):
+            req['context'] = None
+            req['context_reset'] = True
+            return
+        if prefix is None and fraction == 0:
+            # Rounded zero cannot establish an empty slot.
+            return
+        self._set_context(req, position, stamp)
 
     @staticmethod
     def _monotonic_stamp(record: dict[str, Any]) -> Optional[float]:
@@ -435,7 +520,7 @@ class TelemetryEngine:
             return Quality.UNKNOWN
         if stale:
             return Quality.CARRIED_FORWARD
-        return Quality.OBSERVED
+        return Quality.ZERO if value == 0 else Quality.CALCULATED
 
     def _request_info(self, key: tuple[str, str, str], req: dict[str, Any], now: float,
                       peak: Optional[float], prefill_peak: Optional[float],
@@ -464,7 +549,7 @@ class TelemetryEngine:
         tokens = req.get('summary_tokens', req.get('tokens'))
         context = None
         if req.get('capacity') and req.get('context') is not None:
-            context = req['context'] + req.get('tokens', 0)
+            context = self._context_used(req)
         return RequestInfo(
             runner=stream[-8:], slot=slot, task=task, state=req['state'], label=label,
             current=_fmt_rate(req.get('current')), rolling=rolling,
@@ -473,9 +558,9 @@ class TelemetryEngine:
             duration=(duration(now - req['start']) if req.get('start') and req['state'] != 'complete' else None),
             prefill_live=_fmt_rate(req.get('prefill_live')) if live else None,
             prefill_reported=_fmt_rate(req.get('prompt_rate')), prefill_peak=prefill_peak,
-            prompt_tokens=req.get('prompt_tokens') if isinstance(req.get('prompt_tokens'), int) else None,
+            prompt_tokens=req.get('prompt_evaluated') if isinstance(req.get('prompt_evaluated'), int) else None,
             prompt_seconds=req.get('prompt_seconds') if isinstance(req.get('prompt_seconds'), (int, float)) else None,
-            prompt_position=req.get('prefill_processed') if isinstance(req.get('prefill_processed'), int) else None,
+            prompt_position=req.get('context') if isinstance(req.get('context'), int) else None,
             last_age=(duration(age) + ' ago') if age is not None else None,
             attribution=attribution,
             context_used=context, context_capacity=req.get('capacity') if req.get('capacity') else None,
@@ -502,11 +587,13 @@ class TelemetryEngine:
             return None, False, []
 
         def used(request: dict[str, Any]) -> int:
-            return min(request['capacity'], max(0, request['context'] + request.get('tokens', 0)))
+            return self._context_used(request)
 
         selected = max(candidates, key=lambda request: (
             used(request) / request['capacity'], request['context_stamp'], request['start']))
-        source = max(selected['context_stamp'], selected.get('last', -math.inf))
+        source = selected['context_stamp']
+        if isinstance(selected.get('context_generation_base'), int):
+            source = max(source, selected.get('last', -math.inf))
         return (used(selected), selected['capacity']), source < since, candidates
 
     def snapshot(self, sample_number: int, hostname: str = '') -> Snapshot:

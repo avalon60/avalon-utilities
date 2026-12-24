@@ -383,7 +383,7 @@ def test_final_summary_count_does_not_refresh_context(online_engine, monkeypatch
     clock[0] = 110
     snapshot = engine.snapshot(3)
     assert snapshot.requests[0].tokens == 1000
-    assert snapshot.history[-1].context == 60 / 8192 * 100
+    assert snapshot.history[-1].context == 110 / 8192 * 100
     assert snapshot.history[-1].context_quality == Quality.CARRIED_FORWARD
 
 
@@ -414,7 +414,7 @@ def test_context_estimate_without_absolute_position(online_engine, monkeypatch):
         _record(engine, 102, 'prompt processing, n_tokens = 25, progress = 0.25, t = 1 s / 25 tokens per second'),
     ]
     clock[0] = 105
-    assert engine.snapshot(2).history[-1].context is None
+    assert engine.snapshot(2).history[-1].context == 25 / 8192 * 100
     engine.journal._records = [_record(engine, 106, 'n_gen = 20, tg = 10 t/s, tg_3s = 12')]
     clock[0] = 110
     assert engine.snapshot(3).history[-1].context == 100.0 * 120 / 8192

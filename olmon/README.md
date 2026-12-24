@@ -184,7 +184,7 @@ The activity status is inferred from journal events and loaded models:
 | Loaded | Reported model size in binary units (GiB, MiB). |
 | Allocation | GPU share of reported model size (`size_vram / size`), with the remainder shown as CPU. Not GPU utilisation. |
 | Context | Configured context capacity in tokens. |
-| Used | Estimated prompt plus generated tokens, with percentage of capacity. |
+| Used | Estimated occupied tokens from attributable runner positions, with percentage of capacity. |
 | Last used | Retained context estimate, not a live measurement. |
 | Keep-alive | Time remaining until the API's reported model expiry, clamped to zero. |
 
@@ -192,6 +192,28 @@ Context estimates come from runner messages, not a direct KV-cache occupancy
 counter. A model-specific estimate is only associated when exactly one model is
 loaded and the reported capacity matches. A `~` prefix indicates an estimate.
 Context is not equivalent to physical GPU memory usage.
+
+During prefill, cache trace and restored-checkpoint positions include the retained
+prefix. An explicit zero can establish an uncached baseline; OLMON then adds newly
+processed tokens once. A first received nonzero cache trace cannot prove a
+prefix because initial records may be missing. Restored checkpoint positions
+remain source-time evidence; the runner may adjust the prefix before processing.
+Otherwise compatible rounded progress and the planned prompt length provide an
+approximate position (rounding uncertainty is up to 0.5% of prompt length).
+A prompt header alone gives no occupancy; progress `1.00` alone does not confirm
+completion. Decode confirms the full prompt baseline. Generation adds cumulative
+counter deltas once; a quantified context shift rebases the remaining occupancy.
+Unquantified resets, conflicting counters and broken attribution leave gaps.
+
+Fresh context estimates use the existing history quality `calculated` and solid
+blue. Retained estimates use `carried_forward` and dashed blue in the browser
+(dim blue in the terminal). Directly established empty positions use `zero`;
+rounded progress `0.00` cannot confirm zero. Delayed journal records correct
+history at source timestamps; they do not turn an old estimate into a fresh one.
+Historical context labelled `observed` remains readable for compatibility.
+Model headers retain `estimated`, `retained` and `unknown`. JSON and CSV retain
+all field names, token counts and percentage units. Retrospective prefill
+averages use `reconstructed`; missing occupancy is never interpolated.
 
 ### Inference / token generation
 
@@ -232,7 +254,7 @@ operations and should not be treated as interchangeable.
 | PEAK OBSERVED | Highest incremental prefill estimate or reported average since launch or reset. |
 | Evaluated | Prompt token count in the timing summary. |
 | Prefill time | Prompt evaluation duration in seconds. |
-| Prompt position | Latest observed incremental `n_past` counter, if available. Not necessarily the number of newly evaluated tokens. |
+| Prompt position | Latest attributable prompt occupancy estimate, including cached tokens; rounded progress may make this approximate. |
 
 The average prefill rate is approximately evaluated tokens divided by prefill
 seconds. For example, 14,905 tokens in 41.12 seconds is about 362.5 t/s.
