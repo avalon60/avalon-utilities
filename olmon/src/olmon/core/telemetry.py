@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from pathlib import Path
 import re
 import socket
 import threading
@@ -78,16 +79,22 @@ class TelemetryEngine:
         self.requests: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.peak: Optional[float] = None
         self.prefill_peak: Optional[float] = None
-        self.prefill_pending: list[float] = []
-        self.prefill_windows: list[tuple[float, float, float]] = []
-        self.reconstructed: set[float] = set()
-        self.history_barriers: set[float] = set()
-        self.prefill_hold_seed: Optional[tuple[float, float]] = None
+        self.prefill_windows: list[tuple[float, float, float, str, tuple[Any, ...]]] = []
         self.context_model: Optional[tuple[Any, ...]] = None
         self.last_context: Optional[tuple[int, int]] = None
         self.context_model_since = 0.0
         self.last_activity: Optional[float] = None
         self.loading_until = 0.0
+        try:
+            # Linux exposes a UUID, whilst journald uses contiguous hex digits.
+            self.boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip().replace('-', '').lower()
+        except OSError:
+            self.boot_id = ''
+        self.evidence: dict[str, dict[str, Any]] = {}
+        self._evidence_revision = 0
+        self._history_evidence_revision = -1
+        self._current_evidence_revision = -1
+        self.sample_boundaries: dict[float, tuple[Any, ...]] = {}
         self.invocation = ''
         self.last_update: Optional[dt.datetime] = None
         self._cycle_appended: Optional[ThroughputSample] = None
@@ -97,13 +104,13 @@ class TelemetryEngine:
     def reset(self) -> None:
         """Reset accumulated observations without inventing request starts."""
         self.requests.clear()
+        self.evidence.clear()
+        self._evidence_revision += 1
+        self.invocation = ''
+        self.sample_boundaries.clear()
         self.chart_since = time.monotonic()
         self.history.clear()
         self.prefill_windows.clear()
-        self.prefill_pending.clear()
-        self.prefill_hold_seed = None
-        self.reconstructed.clear()
-        self.history_barriers.clear()
         self.context_model = None
         self.last_context = None
         self.context_model_since = 0.0
@@ -115,7 +122,38 @@ class TelemetryEngine:
         """Release the journal follower and any external handles."""
         self.journal.close()
 
-    def event(self, record: dict[str, Any]) -> None:
+    def event(self, record: dict[str, Any], *, replay: bool = True) -> None:
+        """Retain validated source evidence and replay it in journal order.
+
+        Args:
+            record: Decoded journal evidence with local boot and source time.
+            replay: Rebuild request state immediately; snapshot ingestion batches
+                records before rebuilding once.
+        """
+        stamp = self._monotonic_stamp(record)
+        if (not self.boot_id or stamp is None or stamp < 0 or stamp > time.monotonic()
+                or record.get('_BOOT_ID') != self.boot_id
+                or not record.get('_SYSTEMD_INVOCATION_ID')):
+            return
+        identity = str(record.get('__CURSOR') or repr(sorted(record.items())))
+        if self.evidence.get(identity) != record:
+            self.evidence[identity] = dict(record)
+            self._evidence_revision += 1
+        if replay:
+            self._replay(stamp_limit=time.monotonic())
+
+    def _replay(self, stamp_limit: float) -> None:
+        """Rebuild operation state using only evidence available at a point."""
+        self.requests.clear()
+        self.invocation = ''
+        self.prefill_windows.clear()
+        self._current_evidence_revision = self._evidence_revision
+        for record in sorted(self.evidence.values(), key=lambda item: (
+                self._monotonic_stamp(item), str(item.get('__CURSOR', '')))):
+            if self._monotonic_stamp(record) <= stamp_limit:
+                self._apply_event(record)
+
+    def _apply_event(self, record: dict[str, Any]) -> None:
         """Interpret a known runner journal message, retaining unknowns as unknown.
 
         Args:
@@ -124,11 +162,16 @@ class TelemetryEngine:
         message = record.get('MESSAGE', '')
         if not isinstance(message, str):
             return
-        now = time.monotonic()
+        now = self._monotonic_stamp(record)
+        if now is None or now < 0 or now > time.monotonic():
+            return
+        if record.get('_BOOT_ID') != self.boot_id:
+            return
         invocation = str(record.get('_SYSTEMD_INVOCATION_ID', ''))
+        if not invocation:
+            return
         if invocation and self.invocation and invocation != self.invocation:
             self.requests.clear()
-            self.prefill_pending.clear()
         if invocation:
             self.invocation = invocation
         if re.search(r'loading model|starting llama server|loading weights', message, re.I):
@@ -146,73 +189,109 @@ class TelemetryEngine:
             req = {'state': 'unknown', 'start': None, 'samples': [], 'updated': now}
             self.requests[key] = req
         req['updated'] = now
+        if re.search(r'context[ _-]+shift|compaction|context[ _-]+reset', message, re.I):
+            # These boundaries establish invalidation, not replacement occupancy.
+            req['context'] = None
+            req['context_reset'] = True
+            req['samples'] = []
+            for field in ('context_stamp', 'prefill_sample', 'prefill_counter_kind',
+                          'prefill_live', 'prefill_last'):
+                req.pop(field, None)
         if 'processing task' in message:
             for field in ('current', 'last', 'prefill_live', 'prefill_last', 'prefill_sample'):
                 req.pop(field, None)
-            req.update(state='prompt', start=now)
+            reused = req.get('start') is not None
+            req.clear()
+            req.update(state='prompt', start=now, samples=[], updated=now, reused=reused,
+                       awaiting_prompt=True)
             req.pop('prefill_start', None)
             req.pop('decode_start', None)
         prompt = re.search(r'new prompt,\s*n_ctx_slot\s*=\s*(\d+).*?task\.n_tokens\s*=\s*(\d+)', message)
         if prompt:
-            req['prefill_start'] = now
-            req.update(state='prompt', capacity=int(prompt.group(1)), context=int(prompt.group(2)))
+            # A prompt boundary is sufficient to isolate an operation, even
+            # when the runner omitted the earlier processing-task message.
+            awaiting = req.get('awaiting_prompt', False)
+            reused = req.get('reused', False) or (req.get('start') is not None and not awaiting)
+            start = req.get('start') if awaiting else now
+            req.clear()
+            req.update(state='prompt', start=start, samples=[], updated=now,
+                       reused=reused, prefill_start=now)
+            req.update(state='prompt', capacity=int(prompt.group(1)),
+                       prompt_tokens=int(prompt.group(2)), context=None)
         sample = re.search(r'n_gen\s*=\s*(\d+)\s*,\s*tg\s*=\s*([\d.]+)\s*t/s\s*,\s*tg_3s\s*=\s*([\d.]+)', message)
-        if sample:
+        if sample and req['state'] != 'complete':
+            if ('decode_start' not in req and req.get('context') is None
+                    and not req.get('context_reset') and 'prefill_start' in req):
+                # Decode establishes that the request's prompt has been evaluated.
+                # Its length estimates occupancy when no absolute position was logged.
+                req.update(context=req['prompt_tokens'], context_stamp=now)
             req.setdefault('decode_start', now)
             tokens, average, current = int(sample.group(1)), float(sample.group(2)), float(sample.group(3))
+            if tokens < req.get('tokens', 0):
+                req['samples'] = []
+                req['context'] = None
             req.update(state='generating', tokens=tokens, average=average, current=current, last=now)
             self._append_sample(req, now, tokens)
             self.last_activity = now
             self.peak = max(self.peak or 0, current)
         # Runner timing summaries may arrive only after decoding completes.
         timing = re.search(r'prompt eval time\s*=\s*([\d.]+)\s*ms\s*/\s*(\d+)\s*tokens\s*\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)', message)
-        if timing:
+        if timing and not req.get('reused'):
             elapsed, count, rate = float(timing.group(1)), int(timing.group(2)), float(timing.group(3))
             req.update(prompt_rate=rate, prompt_tokens=count, prompt_seconds=elapsed / 1000)
             if count > 0 and elapsed > 0:
                 start = req.get('prefill_start')
                 end = start + elapsed / 1000 if start is not None else None
-                if end is not None and end <= min(now, req.get('decode_start', now)) + 0.1:
-                    self.prefill_windows.append((start, end, rate))
-                else:
-                    self.prefill_pending.append(rate)
+                if (not req.get('reused') and end is not None
+                        and end <= min(now, req.get('decode_start', now))):
+                    self.prefill_windows.append((start, end, rate, Quality.RECONSTRUCTED, (invocation, *key, req.get('start'))))
                 self.prefill_peak = max(self.prefill_peak or 0, rate)
         # Current llama.cpp runners report prompt position and a cumulative processing rate.
         live_prompt = re.search(
             r'prompt processing,\s*n_tokens\s*=\s*(\d+),\s*progress\s*=\s*([\d.]+),\s*t\s*=\s*([\d.]+)\s*s\s*/\s*([\d.]+)\s*tokens per second',
             message)
-        if live_prompt and req['state'] in ('prompt', 'unknown'):
+        if live_prompt and req['state'] == 'prompt':
             processed, progress_fraction, elapsed, reported_rate = live_prompt.groups()
             processed = int(processed)
             req.update(state='prompt', prefill_processed=processed,
                        prompt_rate=float(reported_rate), prompt_progress=float(progress_fraction))
-            previous = req.get('prefill_sample')
+            previous = req.get('prefill_sample') if req.get('prefill_counter_kind') == 'position' else None
             stamp = self._monotonic_stamp(record)
             if stamp is not None:
+                if previous and processed < previous[1]:
+                    req.pop('prefill_live', None)
+                    req.pop('prefill_last', None)
                 if previous and stamp > previous[0] and processed > previous[1]:
                     rate = (processed - previous[1]) / (stamp - previous[0])
                     req.update(prefill_live=rate, prefill_last=now)
-                    self.prefill_pending.append(rate)
+                    self.prefill_windows.append((previous[0], stamp, rate, Quality.OBSERVED, (invocation, *key, req.get('start'))))
                     self.prefill_peak = max(self.prefill_peak or 0, rate)
                 req['prefill_sample'] = (stamp, processed)
+                req['prefill_counter_kind'] = 'position'
         # Some llama runners emit incremental prompt processing counters.
         progress = re.search(r'prompt processing progress.*?n_tokens\s*=\s*(\d+).*?n_past\s*=\s*(\d+)', message)
-        if progress and req['state'] in ('prompt', 'unknown'):
+        if progress and req['state'] == 'prompt':
             req['state'] = 'prompt'
             total, processed = map(int, progress.groups())
             req['prefill_processed'] = processed
-            previous = req.get('prefill_sample')
+            req['context'] = processed
+            req['context_stamp'] = now
+            previous = req.get('prefill_sample') if req.get('prefill_counter_kind') == 'past' else None
             stamp = self._monotonic_stamp(record)
             if stamp is not None:
+                if previous and processed < previous[1]:
+                    req.pop('prefill_live', None)
+                    req.pop('prefill_last', None)
                 if previous and stamp > previous[0] and processed > previous[1]:
                     rate = (processed - previous[1]) / (stamp - previous[0])
                     req.update(prefill_live=rate, prefill_last=now)
-                    self.prefill_pending.append(rate)
+                    self.prefill_windows.append((previous[0], stamp, rate, Quality.OBSERVED, (invocation, *key, req.get('start'))))
                     self.prefill_peak = max(self.prefill_peak or 0, rate)
                 req['prefill_sample'] = (stamp, processed)
+                req['prefill_counter_kind'] = 'past'
         final = re.search(r'(?<!prompt )eval time\s*=.*?/\s*(\d+)\s*tokens\s*\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)', message)
-        if final:
-            req['tokens'], req['average'] = int(final.group(1)), float(final.group(2))
+        if final and not req.get('reused'):
+            req['summary_tokens'], req['average'] = int(final.group(1)), float(final.group(2))
         if 'stop processing' in message or 'slot      release' in message:
             req['state'] = 'complete'
         for oldkey, old in list(self.requests.items()):
@@ -232,7 +311,7 @@ class TelemetryEngine:
         raw = record.get('__MONOTONIC_TIMESTAMP')
         try:
             return int(raw) / 1e6
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     @staticmethod
@@ -262,8 +341,6 @@ class TelemetryEngine:
         Returns:
             Decode rate, prefill rate, decode held, prefill held.
         """
-        pending = max(self.prefill_pending, default=None)
-        self.prefill_pending.clear()
         since, self.chart_since = self.chart_since, now
         if not available or not journal_ok:
             return None, None, False, False
@@ -278,14 +355,29 @@ class TelemetryEngine:
                 known = active and all(r['state'] in ('prompt', 'generating') for r in active)
                 return (0., False) if known else (None, False)
             if any(not isinstance(r.get(value), (int, float)) or
-                   now - r.get(stamp, -math.inf) >= self.stale_after for r in requests):
+                   now - r.get(stamp, -math.inf) >= min(self.stale_after, max(_FRESH_WINDOW, self.interval * 3)) for r in requests):
                 return None, False
             return sum(r[value] for r in requests), any(r[stamp] < since for r in requests)
 
         decode, decode_held = phase('generating', 'current', 'last')
         prefill, prefill_held = phase('prompt', 'prefill_live', 'prefill_last')
-        if pending is not None:
-            prefill, prefill_held = pending, False
+        if prefill == 0 and any(max(start, since) < min(end, now)
+                                for start, end, _, _, _ in self.prefill_windows):
+            prefill = None
+        if prefill == 0 and any(
+                since < self._monotonic_stamp(record) <= now
+                and re.search(r'new prompt|prompt processing|processing task',
+                              str(record.get('MESSAGE', '')))
+                for record in self.evidence.values()):
+            prefill = None
+        completed_observations = [r for r in self.requests.values()
+                                  if r['state'] == 'complete'
+                                  and since <= r.get('last', -math.inf) <= now
+                                  and isinstance(r.get('current'), (int, float))]
+        if completed_observations and not any(r['state'] == 'generating' for r in active):
+            latest = max(completed_observations, key=lambda request: request['last'])
+            decode = latest['current']
+            decode_held = False
         return decode, prefill, decode_held, prefill_held
 
     def reconstruct_prefill(self) -> None:
@@ -294,43 +386,25 @@ class TelemetryEngine:
         Only use windows anchored to an observed new-prompt event. Preserve
         fresh measurements and known zero values; never extrapolate forwards.
         """
-        for start, end, rate in self.prefill_windows:
-            for sample in self.history.items():
-                if start <= sample.timestamp < end and (
-                        sample.prefill is None
-                        or sample.prefill_quality == Quality.CARRIED_FORWARD):
-                    sample.prefill = rate
-                    sample.prefill_quality = Quality.RECONSTRUCTED
-                    self.reconstructed.add(sample.timestamp)
-                    self._cycle_corrections.append(sample)
-        self.prefill_windows.clear()
-        valid = {s.timestamp for s in self.history.items()}
-        self.reconstructed &= valid
-
-    def carry_reconstructed_prefill(self) -> None:
-        """Extend reconstructed averages across unknown samples until a boundary.
-
-        Retain the source timestamp for finite hold limits. Held samples remain
-        distinguishable from observations and can be hidden by the LOCF toggle.
-        """
         items = self.history.items()
-        last = self.prefill_hold_seed
-        seed_capture: Optional[tuple[float, float]] = None
-        for i, sample in enumerate(items):
-            if sample.timestamp in self.history_barriers or sample.prefill == 0:
-                last = None
-            elif sample.prefill is not None and sample.prefill_quality != Quality.CARRIED_FORWARD:
-                last = (sample.timestamp, sample.prefill)
-            elif sample.prefill is None and last is not None:
-                if sample.timestamp - last[0] < self.stale_after:
-                    sample.prefill = last[1]
-                    sample.prefill_quality = Quality.CARRIED_FORWARD
-                    self._cycle_corrections.append(sample)
-            if i == 0 and len(items) >= self.history.capacity:
-                seed_capture = last
-        if seed_capture is not None:
-            self.prefill_hold_seed = seed_capture
-        self.history_barriers &= {s.timestamp for s in items}
+        for index, sample in enumerate(items):
+            previous = items[index - 1].timestamp if index else sample.timestamp
+            eligible = [(start, end, rate, quality, operation)
+                        for start, end, rate, quality, operation in self.prefill_windows
+                        if max(start, previous) < min(end, sample.timestamp)]
+            observed = [window for window in eligible if window[3] == Quality.OBSERVED]
+            if len({window[4] for window in eligible}) > 1:
+                continue
+            if observed:
+                eligible = [max(observed, key=lambda window: (window[1], window[0], window[2]))]
+            if len(eligible) == 1 and (sample.prefill is None or
+                                      sample.prefill_quality == Quality.CARRIED_FORWARD):
+                sample.prefill = eligible[0][2]
+                sample.prefill_quality = eligible[0][3]
+                self._cycle_corrections.append(sample)
+        if items:
+            self.prefill_windows[:] = [window for window in self.prefill_windows
+                                      if window[1] >= items[0].timestamp]
 
     @staticmethod
     def _gen_quality(value: Optional[float], held: bool) -> str:
@@ -387,7 +461,7 @@ class TelemetryEngine:
         label = ('live' if fresh else
                  'stale / completed' if req.get('current') is not None else req['state'])
         live = req['state'] == 'prompt' and now - req.get('prefill_last', -math.inf) < max(_FRESH_WINDOW, self.interval * 3)
-        tokens = req.get('tokens')
+        tokens = req.get('summary_tokens', req.get('tokens'))
         context = None
         if req.get('capacity') and req.get('context') is not None:
             context = req['context'] + req.get('tokens', 0)
@@ -407,6 +481,34 @@ class TelemetryEngine:
             context_used=context, context_capacity=req.get('capacity') if req.get('capacity') else None,
             context_percent=(100 * context / req['capacity']) if context is not None and req.get('capacity') else None)
 
+    def _select_context(
+            self, key: Optional[tuple[Any, ...]], boundary: float,
+            since: float) -> tuple[Optional[tuple[int, int]], bool, list[dict[str, Any]]]:
+        """Select context from an operation within the sampled model boundary.
+
+        The selected request supplies both the estimate and its freshness;
+        unrelated recent requests cannot refresh a retained winner.
+        """
+        if key is None or (key[3] and self.invocation != key[3]):
+            return None, False, []
+        candidates = [request for request in self.requests.values()
+                      if request['state'] in ('prompt', 'generating')
+                      and request.get('capacity') == key[2]
+                      and request.get('context') is not None
+                      and request.get('start') is not None
+                      and request['start'] >= boundary
+                      and request.get('context_stamp', -math.inf) >= boundary]
+        if not candidates:
+            return None, False, []
+
+        def used(request: dict[str, Any]) -> int:
+            return min(request['capacity'], max(0, request['context'] + request.get('tokens', 0)))
+
+        selected = max(candidates, key=lambda request: (
+            used(request) / request['capacity'], request['context_stamp'], request['start']))
+        source = max(selected['context_stamp'], selected.get('last', -math.inf))
+        return (used(selected), selected['capacity']), source < since, candidates
+
     def snapshot(self, sample_number: int, hostname: str = '') -> Snapshot:
         """Collect one fully interpreted telemetry snapshot.
 
@@ -417,51 +519,46 @@ class TelemetryEngine:
         Returns:
             A snapshot describing the current monitoring state.
         """
-        for record in self.journal.drain():
-            self.event(record)
+        # Bound retained evidence even when a source floods the journal. If a
+        # start falls outside this horizon, attribution degrades to unknown.
+        retained = self.history.items()
+        cutoff = (retained[0].timestamp if retained else time.monotonic()) - 300
+        before_retention = len(self.evidence)
+        self.evidence = {identity: record for identity, record in self.evidence.items()
+                         if self._monotonic_stamp(record) >= cutoff}
+        if len(self.evidence) != before_retention:
+            self._evidence_revision += 1
+        records = list(self.journal.drain())
+        records.sort(key=lambda record: self._monotonic_stamp(record) or -1)
+        for record in records:
+            self.event(record, replay=False)
+        if len(self.evidence) > 20000:
+            newest = sorted(self.evidence.items(),
+                            key=lambda item: self._monotonic_stamp(item[1]))[-20000:]
+            self.evidence = dict(newest)
+            self._evidence_revision += 1
+            self.last_context = None
+        if self._current_evidence_revision != self._evidence_revision:
+            self._replay(time.monotonic())
         models, available = get_models(self.base)
         version = get_version(self.base, available)
         now = time.monotonic()
         self.last_update = dt.datetime.now(dt.timezone.utc)
         active = [(k, r) for k, r in self.requests.items() if r['state'] in ('prompt', 'generating')]
         fresh_window = max(_FRESH_WINDOW, self.interval * 3)
-        fresh_requests = [
-            r for _, r in active
-            if r['state'] == 'generating'
-            and now - r.get('last', 0) < fresh_window
-            and isinstance(r.get('current'), (int, float))]
-        estimates = [
-            (r, min(r['capacity'], max(0, r['context'] + r.get('tokens', 0))), r['capacity'])
-            for _, r in active
-            if isinstance(r.get('capacity'), int) and r['capacity'] > 0
-            and r.get('context') is not None
-            and (any(r is fresh for fresh in fresh_requests) or
-                 (r['state'] == 'prompt' and now - r['updated'] < fresh_window))
-        ] if available and models else []
         model = models[0] if available and len(models) == 1 and isinstance(models[0], dict) else None
         key = ((model.get('name'), model.get('digest'), model.get('context_length'), self.invocation)
                if model else None)
         if key != self.context_model:
-            if self.context_model is not None:
+            if self.context_model is not None and (key is None or key[:3] != self.context_model[:3]):
                 self.context_model_since = now
             self.context_model = key
-            self.last_context = None
-        if key is None:
-            self.last_context = None
-        matching = [(used, cap) for req, used, cap in estimates
-                    if key is not None and cap == key[2] and req['updated'] >= self.context_model_since]
-        live_context = max(matching, key=lambda item: item[0] / item[1]) if matching else None
-        if live_context is not None:
-            self.last_context = live_context
-        context_stale = False
-        if estimates:
-            context_percent = max(100. * used / cap for _, used, cap in estimates)
-        elif self.last_context is not None:
-            used, cap = self.last_context
-            context_percent = 100. * used / cap
-            context_stale = True
-        else:
-            context_percent = None
+        live_context, context_stale, context_requests = self._select_context(
+            key if available and self.journal.status == 'following' else None,
+            self.context_model_since, self.chart_since)
+        self.last_context = live_context
+        context_percent = (100. * live_context[0] / live_context[1]
+                           if live_context is not None else None)
 
         if not available:
             state = 'Ollama unavailable'
@@ -487,7 +584,7 @@ class TelemetryEngine:
             refresh_interval=self.interval, sample=sample_number,
             journal_status=self.journal.status)
 
-        model_infos = [self._model_info(m, key, live_context) for m in models
+        model_infos = [self._model_info(m, key, None if context_stale else live_context) for m in models
                        if isinstance(m, dict)]
 
         shown = active or sorted(self.requests.items(),
@@ -495,7 +592,7 @@ class TelemetryEngine:
         requests: list[RequestInfo] = []
         for req_key, req in shown:
             attribution = ('Single-model context inferred'
-                           if key is not None and any(req is r and cap == key[2] for r, _, cap in estimates)
+                           if any(req is candidate for candidate in context_requests)
                            else 'Model attribution unknown')
             requests.append(self._request_info(
                 req_key, req, now, self.peak, self.prefill_peak,
@@ -510,10 +607,55 @@ class TelemetryEngine:
             wall_ms=int(time.time() * 1000))
         self.history.append(sample)
         self._cycle_appended = sample
-        if not available or self.journal.status != 'following':
-            self.history_barriers.add(now)
+        self.sample_boundaries[now] = (available, bool(models), self.journal.status == 'following', key, self.context_model_since)
+        # Re-evaluate retained points after late evidence without using future
+        # counters or request state at an earlier point in time.
+        if self._history_evidence_revision != self._evidence_revision:
+            ordered = iter(sorted(self.evidence.values(), key=lambda item: (
+                self._monotonic_stamp(item), str(item.get('__CURSOR', '')))))
+            upcoming = next(ordered, None)
+            self.requests.clear()
+            self.invocation = ''
+            self.prefill_windows.clear()
+            previous_timestamp = self.history.items()[0].timestamp
+            for historical in self.history.items():
+                if historical.timestamp == now:
+                    continue
+                before = (historical.generation, historical.generation_quality,
+                          historical.prefill, historical.prefill_quality,
+                          historical.context, historical.context_quality)
+                while upcoming is not None and self._monotonic_stamp(upcoming) <= historical.timestamp:
+                    self._apply_event(upcoming)
+                    upcoming = next(ordered, None)
+                self.chart_since = previous_timestamp
+                previous_timestamp = historical.timestamp
+                bounds = self.sample_boundaries.get(historical.timestamp)
+                if bounds is not None:
+                    historical.context = None
+                    historical.context_quality = Quality.UNKNOWN
+                    context, held, _ = self._select_context(
+                        bounds[3] if all(bounds[:3]) else None, bounds[4], self.chart_since)
+                    if context is not None:
+                        historical.context = 100. * context[0] / context[1]
+                        historical.context_quality = self._context_quality(historical.context, held)
+                    gen, prompt_rate, gh, ph = self.chart_rates(historical.timestamp, *bounds[:3])
+                    historical.generation = gen
+                    historical.generation_quality = self._gen_quality(gen, gh)
+                    if historical.prefill_quality not in (Quality.ZERO, Quality.OBSERVED):
+                        historical.prefill = prompt_rate if prompt_rate != 0 else None
+                        historical.prefill_quality = self._prefill_quality(historical.prefill, ph)
+                    after = (historical.generation, historical.generation_quality,
+                             historical.prefill, historical.prefill_quality,
+                             historical.context, historical.context_quality)
+                    if after != before:
+                        self._cycle_corrections.append(historical)
+            self._replay(now)
+            self._history_evidence_revision = self._evidence_revision
+        self.chart_since = now
         self.reconstruct_prefill()
-        self.carry_reconstructed_prefill()
+        retained = {point.timestamp for point in self.history.items()}
+        self.sample_boundaries = {stamp: bounds for stamp, bounds in self.sample_boundaries.items()
+                                  if stamp in retained}
 
         resource_readings, shared = self.resources.read_all()
         shared_warning = 'AMD memory may share RAM; do not add totals' if shared else ''

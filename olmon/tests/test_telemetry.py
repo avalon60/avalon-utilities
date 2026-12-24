@@ -16,11 +16,14 @@ def sample(ts: float, prefill=None, prefill_quality='unknown'):
                             None, 'unknown', wall_ms=int(ts * 1000))
 
 
-def _gen_event():
+def _gen_event(boot_id):
     return {
         'MESSAGE': ('llama server id 1 | task 2 n_gen = 100 , '
                     'tg = 20.5 t/s , tg_3s = 25.0'),
         '_STREAM_ID': 's1',
+        '_BOOT_ID': boot_id,
+        '_SYSTEMD_INVOCATION_ID': 'service',
+        '__MONOTONIC_TIMESTAMP': str(int(time.monotonic() * 1e6)),
     }
 
 
@@ -38,7 +41,7 @@ def test_quality_classifiers_keep_states_distinct(offline_engine):
 
 def test_event_tracks_generation_request(offline_engine):
     eng = offline_engine(base='http://127.0.0.1:11434', interval=5.0)
-    eng.event(_gen_event())
+    eng.event(_gen_event(eng.boot_id))
     req = eng.requests[('s1', '1', '2')]
     assert req['state'] == 'generating'
     assert req['tokens'] == 100
@@ -58,7 +61,9 @@ def test_event_ignores_invalid_task(offline_engine):
 def test_event_loading_marks_loading_window(offline_engine):
     eng = offline_engine(base='http://127.0.0.1:11434', interval=5.0)
     before = time.monotonic()
-    eng.event({'MESSAGE': 'loading model', '_STREAM_ID': 's1'})
+    record = _gen_event(eng.boot_id)
+    record['MESSAGE'] = 'loading model'
+    eng.event(record)
     assert eng.loading_until >= before + 29
 
 
@@ -86,55 +91,10 @@ def test_chart_rates_idle_when_no_model(offline_engine):
 
 def test_chart_rates_reports_generation(offline_engine):
     eng = offline_engine(base='http://127.0.0.1:11434', interval=5.0)
-    eng.event(_gen_event())
+    eng.event(_gen_event(eng.boot_id))
     decode, prefill, decode_held, prefill_held = eng.chart_rates(
         time.monotonic(), available=True, loaded=True, journal_ok=True)
     assert decode == 25.0
-
-
-def test_reconstruct_prefill_backfills_unknowns_only(offline_engine):
-    eng = offline_engine(base='http://127.0.0.1:11434', interval=5.0)
-    eng.history.append(sample(1.0))                      # unknown -> backfilled
-    eng.history.append(sample(2.0))                      # unknown -> backfilled
-    eng.history.append(sample(3.0))                      # unknown -> backfilled
-    eng.history.append(sample(4.0, prefill=100.0,       # observed -> preserved
-                             prefill_quality=Quality.OBSERVED))
-    eng.prefill_windows = [(1.0, 4.0, 55.0)]
-    eng.reconstruct_prefill()
-
-    items = eng.history.items()
-    for s in items[:3]:
-        assert s.prefill == 55.0
-        assert s.prefill_quality == Quality.RECONSTRUCTED
-    assert items[3].prefill == 100.0
-    assert items[3].prefill_quality == Quality.OBSERVED
-    assert eng.prefill_windows == []
-
-
-def test_carry_prefill_extends_across_unknowns(offline_engine):
-    eng = offline_engine(base='http://127.0.0.1:11434', interval=5.0)
-    eng.history.append(sample(1.0, prefill=50.0, prefill_quality=Quality.OBSERVED))
-    eng.history.append(sample(2.0))
-    eng.history.append(sample(3.0))
-    eng.carry_reconstructed_prefill()
-
-    items = eng.history.items()
-    assert items[1].prefill == 50.0
-    assert items[1].prefill_quality == Quality.CARRIED_FORWARD
-    assert items[2].prefill == 50.0
-    assert items[2].prefill_quality == Quality.CARRIED_FORWARD
-
-
-def test_carry_prefill_stops_at_known_zero(offline_engine):
-    eng = offline_engine(base='http://127.0.0.1:11434', interval=5.0)
-    eng.history.append(sample(1.0, prefill=50.0, prefill_quality=Quality.OBSERVED))
-    eng.history.append(sample(2.0, prefill=0.0, prefill_quality=Quality.ZERO))
-    eng.history.append(sample(3.0))
-    eng.carry_reconstructed_prefill()
-
-    items = eng.history.items()
-    assert items[1].prefill == 0.0  # known zero preserved
-    assert items[2].prefill is None  # carry must not cross the barrier
 
 
 def test_snapshot_offline(offline_engine):
@@ -161,7 +121,7 @@ def test_snapshot_online_model(online_engine):
 
 def test_reset_clears_accumulated_state(offline_engine):
     eng = offline_engine(base='http://127.0.0.1:11434', interval=5.0)
-    eng.event(_gen_event())
+    eng.event(_gen_event(eng.boot_id))
     eng.snapshot(1)
     eng.peak = 99.0
     eng.reset()
@@ -169,7 +129,6 @@ def test_reset_clears_accumulated_state(offline_engine):
     assert len(eng.history) == 0
     assert eng.peak is None
     assert eng.prefill_windows == []
-    assert eng.prefill_pending == []
 
 
 def test_retention_expands_history_capacity(offline_engine):
@@ -177,3 +136,7 @@ def test_retention_expands_history_capacity(offline_engine):
                          retention_seconds=3600)
     # max(60, 3600 / 5) = 720 samples.
     assert eng.history.capacity == 720
+
+
+# --- OLMON-3: retrospective prefill reconstruction regression tests ---------
+#

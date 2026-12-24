@@ -24,7 +24,9 @@ intend to expose the dashboard, and prefer a trusted network.
 - **Panels** — overview, loaded models, inference statistics, prefill
   statistics and system resources.
 - **History charts** — three charts (generation, prefill, context utilisation)
-  on a shared time axis.
+  with one shared time-range navigator beneath them. Side by side uses three
+  columns when the chart area has at least 960 CSS pixels. At smaller sizes
+  the charts stack and the saved preference applies again when space returns.
 
 ## Controls
 
@@ -32,30 +34,48 @@ intend to expose the dashboard, and prefer a trusted network.
 | --- | --- |
 | `5m / 15m / 1h / 6h / 24h` | Select the visible history range. |
 | `Live` | Return to the live (right-edge) view. |
-| `Pause` | Freeze live scrolling without stopping telemetry. |
+| `Pause` | Freeze live scrolling without stopping telemetry. Resume follows the latest data if the view was still in Live mode. |
+| `Side by side` | Switch between stacked charts and a responsive three-column layout. |
+| `Compact / Detailed` | Change chart height and how much of the statistics panels is shown. Both modes support either chart layout. |
+| `Shared time range` | Drag the handles to zoom or drag the selection to pan all three charts. With the navigator focused, use Left and Right to pan and `+` or `-` to zoom. |
 | `LOCF` | Show or hide carried-forward throughput samples. |
 | `Legend` | Show or hide the chart legend. |
 | `Adaptive` | Toggle the adaptive versus fixed context scale. |
 | `CSV` | Export the selected history range as CSV. |
 | `JSON` | Export the selected history range as JSON. |
 
-Chart preferences (range, LOCF, legend, adaptive context) are remembered in
-`localStorage`.
+Chart preferences (range, layout, display mode, LOCF, legend and context scale)
+are remembered in the browser.
 
 ## Charts and quality rendering
 
-The three charts are linked (`echarts.connect`) so a zoom or pan on one is
-mirrored on the others, and they share a time axis with `dataZoom` and LTTB
-sampling for large ranges.
+Hover over a chart to see the linked crosshairs and dark tooltips. Each tooltip
+shows the timestamp and available values with series colours and measurement
+quality labels. A gap may leave a chart without a reading at that timestamp.
+
+Scroll over a chart to zoom and drag within it to pan. All charts and the
+shared navigator follow the same time window. A manual zoom or pan stops live
+scrolling while telemetry continues to arrive. **Live** returns to the newest
+sample using the selected preset.
 
 Each series is split by sample quality so the states stay visually distinct,
 matching the terminal:
 
-- Observed and calculated values are solid.
-- Carried-forward (LOCF) values form a separate dashed series labelled `(LOCF)`,
-  hidden when the `LOCF` control is off.
-- Reconstructed prefill averages form a separate series (purple).
-- Unknown samples are gaps, not zeros.
+- Observed and calculated values use solid colours.
+- Carried-forward (LOCF) throughput uses dimmer bars labelled `(LOCF)`.
+  The `LOCF` control hides those bars. Retained context uses a dashed series
+  with markers and stays visible.
+- Purple prefill bars show the runner's reported prompt-evaluation average
+  attributed to an eligible historical interval. Yellow observed prefill uses
+  counter changes over elapsed journal time. Both show active-phase tokens/s.
+  Partial intervals retain the full rate.
+- Unknown samples are gaps, distinct from confirmed zeros.
+
+Generation shows the runner's current rolling tokens/s. Context shows a
+point-in-time percentage estimate or its last eligible retained value. A
+delayed journal batch can correct history. CSV and JSON export the selected
+history values and quality labels, including any corrections already received.
+See the [history measurement contract](../README.md#how-the-history-measurements-are-timed).
 
 ## HTTP API
 

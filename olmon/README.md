@@ -79,7 +79,7 @@ filename if using a different version):
 
 ```bash
 python3 -m venv ~/olmon-venv
-~/olmon-venv/bin/python -m pip install "./olmon-0.2.1-py3-none-any.whl[web]"
+~/olmon-venv/bin/python -m pip install "./olmon-0.3.3-py3-none-any.whl[web]"
 ~/olmon-venv/bin/olmon --web --host 127.0.0.1:11434
 ```
 
@@ -299,14 +299,44 @@ throughput hold expires, when LOCF is disabled, or when telemetry is
 unavailable. `N/A` in numerical fields likewise indicates unavailable
 information.
 
-### Retrospective prefill reconstruction
+### How the history measurements are timed
 
-When a final prompt timing summary arrives, OLMON attempts to backfill the
-relevant historical samples using the reported average. It anchors the window to
-an observed new-prompt event and checks that the estimated end is consistent with
-observed decoding or the summary arrival. Fresh measurements and known zero
-values are preserved. Unknown or held samples within the window may be replaced
-by purple reconstructed bars. Reconstruction is limited to retained history.
+**Prefill** measures active-phase throughput. An observed rate divides the
+change in the prompt counter by the elapsed journal time between observations.
+A reconstructed value uses the runner's average over the associated prompt
+evaluation. An operation that processed 160 tokens in two seconds has an
+average of 80 tokens/s even when the monitor samples every five seconds.
+
+A prefill bar is labelled with the end of its sampling interval. A verified
+measurement span can contribute if it overlaps the interval, even if the
+operation begins and ends between refreshes. A reconstructed bar can precede
+an observed bar when the early interval has sufficient evidence for an
+operation average and lacks a direct observation. Fresh observations and
+known zeros take precedence.
+
+When one operation has several eligible counter spans, retrospective placement
+uses the latest span. Where several operations could explain one otherwise
+unresolved bar, the monitor leaves the reconstruction unassigned. A reported
+average cannot seed carried-forward throughput. Live holds depend on the
+active operation and the age of its source observation.
+
+**Generation** uses the runner's current rolling rate. The reported request
+average and the monitor's counter-derived rolling statistic describe different
+spans. The chart retains the provenance of current and carried-forward rates.
+
+**Context utilisation** is a point-in-time estimate from the latest attributable
+token position and context capacity. A retained estimate has carried-forward
+quality and is independent of the throughput LOCF display control.
+When the runner supplies a prompt length but no absolute position, OLMON
+estimates context from the prompt length plus generated tokens once decoding
+starts. This estimates the request's context rather than measuring the KV cache.
+Recognised context resets and compaction invalidate that estimate.
+
+Journal timing and operation identity determine which history samples can be
+updated. A delayed batch can correct retained history at the original sample
+times. OLMON requires compatible local boot and service invocation metadata.
+Missing or ambiguous timing, identity or counters can leave gaps, as can the
+expiry of evidence outside the retained replay window.
 
 ### System resources
 
@@ -341,7 +371,11 @@ It binds to `127.0.0.1` by default. Open `http://127.0.0.1:8765` in a browser.
 
 - Live updates over a WebSocket stream; the page reconnects automatically.
 - Three synchronised history charts (generation, prefill, context) rendered with
-  a locally bundled ECharts — no internet dependency.
+  a locally bundled ECharts — no internet dependency. Dark tooltips show the
+  timestamp, series colour, value and measurement quality.
+- **Side by side** shows all three charts in one row when the chart area is
+  wide enough. Narrower screens stack them automatically. The preference
+  survives reload and works with both **Compact** and **Detailed**.
 - Overview, loaded models, request, prefill and status panels.
 - Time-range selection (5 m / 15 m / 1 h / 6 h / 24 h), live/pause, and
   LOCF/legend/adaptive-context toggles.
@@ -349,8 +383,9 @@ It binds to `127.0.0.1` by default. Open `http://127.0.0.1:8765` in a browser.
   carried-forward and reconstructed samples. Unknown values remain gaps;
   the throughput LOCF toggle does not hide retained context.
 - The mouse wheel zooms the time axis while the pointer is over a chart;
-  the slider handles adjust the visible range and Live returns to the latest view.
-- CSV and JSON export of retained history.
+  dragging the plot pans it. The **Shared time range** navigator beneath the
+  charts adjusts all three together. **Live** returns to the latest view.
+- CSV and JSON export of samples in the visible time window.
 
 The web stack is optional: `pip install ".[web]"`. Do not expose the dashboard
 to untrusted networks. See [docs/web-dashboard.md](docs/web-dashboard.md) for
@@ -534,7 +569,7 @@ OLMON ships as a standard source distribution and wheel:
 
 ```bash
 pip install build
-python -m build                 # produces dist/olmon-0.2.1.tar.gz and .whl
+python -m build                 # produces dist/olmon-0.3.3.tar.gz and .whl
 ```
 
 The `olmon` console script is provided via the `[project.scripts]` entry point.

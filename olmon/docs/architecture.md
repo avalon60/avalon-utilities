@@ -95,7 +95,7 @@ Every numeric series carries a `Quality`:
 
 | Quality | Meaning |
 | --- | --- |
-| `OBSERVED` | A fresh value from the source. |
+| `OBSERVED` | A fresh source observation or a prefill rate measured from counter changes and elapsed journal time. |
 | `CALCULATED` | Derived from observed values. |
 | `RECONSTRUCTED` | A retrospective prefill average backfilled into history. |
 | `CARRIED_FORWARD` | A held value (LOCF), distinct from a fresh observation. |
@@ -110,19 +110,21 @@ a purple reconstructed series).
 
 1. `TelemetryEngine.snapshot()` drains journal events, polls the Ollama API,
    reads resources and updates request tracking.
-2. It classifies each series by quality, computes chart rates, reconstructs
-   prefill where a timing summary arrived, and carries eligible values forward.
-3. It appends a `ThroughputSample` to the bounded history and returns a
-   `Snapshot`.
+2. It places generation observations and context estimates using journal event
+   time. Prefill counter spans and reported prompt averages can contribute to
+   sampling intervals they overlap.
+3. It appends a `ThroughputSample` to the bounded history, records eligible
+   historical corrections and returns a `Snapshot`.
 4. The terminal renderer composes the `Snapshot` into lines.
 5. The web service holds the latest `Snapshot` and broadcasts incremental
    messages (new sample, corrections) to connected clients.
 
 ## Clocks
 
-- `time.monotonic()` drives the engine's hold and reconstruction logic and the
-  `ThroughputSample.timestamp` used for those comparisons. It is unaffected by
-  NTP steps.
+- `ThroughputSample.timestamp` uses the monitor's `time.monotonic()` clock.
+  Local journal records use the same boot's monotonic clock, with
+  `__MONOTONIC_TIMESTAMP` converted from microseconds to seconds. The engine
+  uses those source timestamps for attribution and freshness.
 - `wall_ms` (UTC wall-clock, milliseconds) is stored per sample for chart time
   axes and display, independent of the monotonic clock.
 

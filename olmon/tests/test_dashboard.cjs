@@ -22,26 +22,56 @@ function dashboard(prefs = new Map()) {
   const charts = [];
   const timers = [];
   const sockets = [];
+  const downloads = new Map();
+  let downloadContent;
+  const clipboardCalls = [];
+  const docListeners = {keydown: []};
   class Socket {
     constructor() { sockets.push(this); }
     close() { this.onclose(); }
   }
   const sandbox = {
     document: {readyState: 'complete', getElementById: id => elements.get(id),
-      querySelectorAll: () => []},
-    window: {addEventListener() {}, setInterval() {}, setTimeout: fn => timers.push(fn)},
+      querySelectorAll: () => [], body: {appendChild() {}, removeChild() {}},
+      createElement: () => ({click() { downloads.set(this.download, downloadContent); }}),
+      addEventListener: (type, handler) => { (docListeners[type] = docListeners[type] || []).push(handler); },
+      removeEventListener: (type, handler) => { docListeners[type] = (docListeners[type] || []).filter(h => h !== handler); }},
+    Blob: class { constructor(parts) { this.content = parts.join(''); } },
+    URL: {createObjectURL(blob) { downloadContent = blob.content; return 'blob:test'; },
+      revokeObjectURL() {}},
+    window: {addEventListener() {}, setInterval() {}, setTimeout: fn => timers.push(fn),
+      navigator: {clipboard: {writeText: text => { clipboardCalls.push(text); return Promise.resolve(); }}}},
     localStorage: {getItem: key => prefs.get(key), setItem: (key, value) => prefs.set(key, value)},
     location: {protocol: 'http:', host: 'localhost'},
+    getComputedStyle: () => ({getPropertyValue: () => ''}),
     ResizeObserver: class {observe() {}}, WebSocket: Socket, console,
-    echarts: {connect() {}, init(element) {
+    echarts: {init(element) {
       assert.ok(element, 'Every chart must have an existing DOM target');
-      const chart = {id: element.id, options: [], setOption(option) {this.options.push(option);},
-        on() {}, resize() {}, getOption() {return {dataZoom: [{}]};}};
+      const chart = {
+        id: element.id, options: [], listeners: {},
+        setOption(option) { this.options.push(option); },
+        on(event, listener) { this.listeners[event] = listener; },
+        resize() {},
+        getDom() { return element; },
+        getOption() {
+          return {dataZoom: [Object.assign({}, ...this.options.map(o => o.dataZoom?.[0]))]};
+        },
+        dispatchAction(action) {
+          if (this.getOption().dataZoom[0].id !== action.dataZoomId) return;
+          this.options.push({dataZoom: [{startValue: action.startValue, endValue: action.endValue}]});
+          this.listeners.datazoom();
+        }
+      };
       charts.push(chart); return chart;
     }}
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/olmon/web/static/js/dashboard.js'), 'utf8'), sandbox);
-  return {elements, charts, timers, sockets};
+  function dispatchKeydown(key) {
+    const handlers = (docListeners.keydown || []).slice();
+    for (const handler of handlers) handler({key, preventDefault() {}, stopPropagation() {}});
+  }
+  return {elements, charts, timers, sockets, downloads, clipboardCalls, dispatchKeydown,
+    buildExportFilename: sandbox.window.olmon.buildExportFilename};
 }
 
 function snapshot() {
@@ -53,7 +83,7 @@ function latestSeries(chart) { return chart.options.filter(o => o.series).at(-1)
 
 test('startup initialises all charts and reports stream independently of Ollama', () => {
   const d = dashboard();
-  assert.equal(d.charts.length, 3);
+  assert.equal(d.charts.length, 4);
   d.sockets[0].onopen();
   send(d.sockets[0], {type: 'init', snapshot: snapshot(), history: []});
   assert.equal(d.elements.get('ws').textContent, 'WS: connected');
@@ -64,6 +94,38 @@ test('startup initialises all charts and reports stream independently of Ollama'
   assert.equal(d.sockets.length, 2);
   send(d.sockets[1], {type: 'init', snapshot: snapshot(), history: []});
   assert.equal(d.elements.get('ws').textContent, 'WS: connected');
+});
+
+test('Charts and both exports consume the same corrected telemetry', () => {
+  const d = dashboard();
+  const wall_ms = Date.now();
+  const unknown = {wall_ms, generation: null, generation_quality: 'unknown',
+    prefill: null, prefill_quality: 'unknown', context: null, context_quality: 'unknown'};
+  const corrected = {...unknown, generation: 23, generation_quality: 'observed',
+    prefill: 80, prefill_quality: 'reconstructed', context: 12.5, context_quality: 'carried_forward'};
+  send(d.sockets[0], {type: 'init', snapshot: snapshot(), history: [unknown]});
+  send(d.sockets[0], {type: 'tick', snapshot: snapshot(), corrections: [corrected]});
+  for (const [index, metric] of ['generation', 'prefill', 'context'].entries()) {
+    const entries = latestSeries(d.charts[index]).flatMap(series => series.data)
+      .filter(point => point.value[1] !== null);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].value[0], wall_ms);
+    assert.equal(entries[0].value[1], corrected[metric]);
+    assert.equal(entries[0].q, corrected[metric + '_quality']);
+  }
+  d.elements.get('jsonBtn').listeners.click();
+  d.elements.get('csvBtn').listeners.click();
+  const jsonName = [...d.downloads.keys()].find(name => name.endsWith('.json'));
+  const csvName = [...d.downloads.keys()].find(name => name.endsWith('.csv'));
+  assert.ok(jsonName, 'JSON export must initiate a download');
+  assert.ok(csvName, 'CSV export must initiate a download');
+  assert.match(jsonName, /^olmon-history-\d{8}-\d{6}-\d{3}\.json$/);
+  assert.match(csvName, /^olmon-history-\d{8}-\d{6}-\d{3}\.csv$/);
+  assert.deepEqual(JSON.parse(d.downloads.get(jsonName)).samples, [corrected]);
+  const [, row] = d.downloads.get(csvName).split('\n');
+  assert.deepEqual(row.split(','), [
+    new Date(wall_ms).toISOString(), '23', 'observed', '80', 'reconstructed', '12.5', 'carried_forward'
+  ]);
 });
 
 test('LOCF hides throughput only, corrections replace history and unknown stays a gap', () => {
@@ -101,4 +163,155 @@ test('Compact is the default and Detailed survives reload alongside existing pre
   const reloaded = dashboard(prefs);
   assert.equal(reloaded.elements.get('detailedBtn').attributes['aria-pressed'], 'true');
   assert.equal(reloaded.elements.get('locfBtn').attributes['aria-pressed'], 'false');
+});
+
+
+test('Side by side persists independently of Compact and can be switched off', () => {
+  const prefs = new Map();
+  const first = dashboard(prefs);
+  assert.equal(first.elements.get('layoutBtn').attributes['aria-pressed'], 'false');
+  first.elements.get('layoutBtn').listeners.click();
+  const reloaded = dashboard(prefs);
+  assert.equal(reloaded.elements.get('layoutBtn').attributes['aria-pressed'], 'true');
+  assert.equal(reloaded.elements.get('compactBtn').attributes['aria-pressed'], 'true');
+  reloaded.elements.get('layoutBtn').listeners.click();
+  assert.equal(dashboard(prefs).elements.get('layoutBtn').attributes['aria-pressed'], 'false');
+});
+
+test('A shared navigator and all metrics use identical date bounds through gestures and live updates', () => {
+  const d = dashboard();
+  const now = Date.now();
+  send(d.sockets[0], {type: 'init', snapshot: snapshot(), history: [
+    {wall_ms: now - 3_600_000, generation: 32, generation_quality: 'observed'},
+    {wall_ms: now - 10_000, prefill: 28, prefill_quality: 'reconstructed'},
+    {wall_ms: now, context: 3, context_quality: 'observed'}
+  ]});
+  function checkWindow(start, end) {
+    for (const chart of d.charts) {
+      const zoom = chart.getOption().dataZoom[0];
+      assert.equal(zoom.startValue, start, chart.id);
+      assert.equal(zoom.endValue, end, chart.id);
+    }
+  }
+  const slider = d.charts.find(c => c.getOption().dataZoom[0].type === 'slider');
+  assert.equal(d.charts.filter(c => c.getOption().dataZoom[0].type === 'slider').length, 1);
+  assert.equal(slider.id, 'historyNavigator');
+  checkWindow(now - 900_000, now);
+  const id = slider.getOption().dataZoom[0].id;
+  for (const [chart, offset] of [[slider, 300_000], [d.charts[1], 200_000]]) {
+    chart.dispatchAction({type: 'dataZoom', dataZoomId: id, startValue: now - offset, endValue: now - 1000});
+    checkWindow(now - offset, now - 1000);
+  }
+  assert.equal(d.elements.get('liveBtn').attributes['aria-pressed'], 'false');
+  send(d.sockets[0], {type: 'tick', snapshot: snapshot(), appended: {wall_ms: now + 1000}});
+  checkWindow(now - 200_000, now - 1000);
+
+  d.elements.get('liveBtn').listeners.click();
+  checkWindow(now + 1000 - 900_000, now + 1000);
+  d.elements.get('pauseBtn').listeners.click();
+  send(d.sockets[0], {type: 'tick', snapshot: snapshot(), appended: {wall_ms: now + 2000}});
+  checkWindow(now + 1000 - 900_000, now + 1000);
+  d.elements.get('pauseBtn').listeners.click();
+  checkWindow(now + 2000 - 900_000, now + 2000);
+});
+
+test('Dark tooltips retain series colours, non-null values and measurement quality', () => {
+  const d = dashboard();
+  for (const chart of d.charts.slice(0, 3)) {
+    const {tooltip, series} = chart.options[0];
+    assert.equal(tooltip.backgroundColor, '#16263d');
+    assert.equal(tooltip.textStyle.color, '#e0e8f3');
+    const quality = ['observed', 'carried_forward', 'reconstructed'];
+    const time = Date.now();
+    const rendered = tooltip.formatter(series.map((entry, index) => ({
+      axisValue: time, color: entry.itemStyle.color, seriesName: entry.name,
+      value: [time, index], data: {q: quality[index]}
+    })).concat([{value: [time, null], seriesName: 'Missing'}]));
+    assert.match(rendered, /0\.00/);
+    assert.doesNotMatch(rendered, /Missing/);
+    series.forEach((entry, index) => {
+      assert.ok(rendered.includes(entry.itemStyle.color));
+      assert.ok(rendered.includes(entry.name));
+      assert.ok(rendered.includes(quality[index]));
+    });
+  }
+});
+
+test('Export filenames follow the olmon-history-YYYYMMDD-HHMMSS-mmm convention per format', () => {
+  const d = dashboard();
+  const when = new Date(2026, 11, 23, 19, 24, 15, 967); // 23-Dec-2026 19:24:15.967 local
+  assert.equal(d.buildExportFilename('csv', when), 'olmon-history-20261223-192415-967.csv');
+  assert.equal(d.buildExportFilename('json', when), 'olmon-history-20261223-192415-967.json');
+});
+
+test('Consecutive exports yield distinct, chronologically sortable filenames', () => {
+  const d = dashboard();
+  const first = new Date(2026, 0, 5, 0, 7, 9, 4);  // 05-Jan-2026 00:07:09.004
+  const second = new Date(2026, 0, 5, 0, 7, 9, 5); // one millisecond later
+  const a = d.buildExportFilename('csv', first);
+  const b = d.buildExportFilename('csv', second);
+  assert.match(a, /^olmon-history-20260105-000709-004\.csv$/,
+    'Single-digit month, hour, minute, second and milliseconds must be zero-padded');
+  assert.notEqual(a, b, 'Exports one millisecond apart must not collide');
+  assert.ok(a < b, 'Filenames must sort chronologically for a single client');
+});
+
+test('CSV export initiates a download and opens the acknowledgement dialog with its details', () => {
+  const d = dashboard();
+  const now = Date.now();
+  send(d.sockets[0], {type: 'init', snapshot: snapshot(), history: [
+    {wall_ms: now - 1000, generation: 10, generation_quality: 'observed', prefill: 20, prefill_quality: 'observed', context: 50, context_quality: 'observed'},
+    {wall_ms: now, generation: 12, generation_quality: 'observed', prefill: null, prefill_quality: 'unknown', context: 51, context_quality: 'observed'}
+  ]});
+  d.elements.get('csvBtn').listeners.click();
+
+  const dialog = d.elements.get('exportDialog');
+  assert.equal(dialog.hidden, false, 'The acknowledgement dialog must be shown after download initiation');
+  const filename = d.elements.get('exportFilename').textContent;
+  assert.match(filename, /^olmon-history-\d{8}-\d{6}-\d{3}\.csv$/);
+  assert.equal(d.elements.get('exportFormat').textContent, 'CSV');
+  assert.match(d.elements.get('exportRange').textContent, /^\d+(m|h|s)$/);
+  assert.equal(d.elements.get('exportSamples').textContent, '2', 'Both in-window samples must be reported');
+  assert.ok(d.elements.get('exportCreatedAt').textContent.length > 0, 'Export creation time must be shown');
+  assert.equal(d.elements.get('exportLocation').textContent, "Your browser's configured download location.");
+  assert.match(d.elements.get('exportStatus').textContent, /Download started/i);
+  assert.ok(d.downloads.has(filename), 'The browser download must use the shown filename');
+});
+
+test('The suggested filename can be copied to the clipboard', async () => {
+  const d = dashboard();
+  const now = Date.now();
+  send(d.sockets[0], {type: 'init', snapshot: snapshot(), history: [
+    {wall_ms: now, generation: 1, generation_quality: 'observed', context: 10, context_quality: 'observed'}
+  ]});
+  d.elements.get('jsonBtn').listeners.click();
+  const filename = d.elements.get('exportFilename').textContent;
+  assert.match(filename, /^olmon-history-\d{8}-\d{6}-\d{3}\.json$/);
+  assert.equal(d.elements.get('exportFormat').textContent, 'JSON');
+
+  d.elements.get('exportCopyBtn').listeners.click();
+  await new Promise(resolve => setImmediate(resolve)); // let clipboard.writeText().then() run
+  assert.deepEqual(d.clipboardCalls, [filename], 'Copy must place exactly the shown filename on the clipboard');
+  assert.match(d.elements.get('exportCopyBtn').textContent, /Copied/);
+});
+
+test('The acknowledgement dialog is dismissed by the OK button and by Escape', () => {
+  const d = dashboard();
+  const now = Date.now();
+  send(d.sockets[0], {type: 'init', snapshot: snapshot(), history: [
+    {wall_ms: now, generation: 1, generation_quality: 'observed', context: 10, context_quality: 'observed'}
+  ]});
+
+  d.elements.get('csvBtn').listeners.click();
+  assert.equal(d.elements.get('exportDialog').hidden, false);
+  d.elements.get('exportOkBtn').listeners.click();
+  assert.equal(d.elements.get('exportDialog').hidden, true, 'OK must dismiss the dialog');
+
+  d.elements.get('csvBtn').listeners.click();
+  assert.equal(d.elements.get('exportDialog').hidden, false);
+  d.dispatchKeydown('Escape');
+  assert.equal(d.elements.get('exportDialog').hidden, true, 'Escape must dismiss the dialog');
+
+  d.dispatchKeydown('Escape'); // no-op once already dismissed
+  assert.equal(d.elements.get('exportDialog').hidden, true);
 });

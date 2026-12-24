@@ -159,7 +159,9 @@ summary { cursor: pointer; font-weight: 600; }
 .stats .meter-val { margin-left: auto; }
 
 .charts { grid-column: 1 / 4; display: flex; flex-direction: column; padding: 3px 12px; }
-.chart-wrap { position: relative; display: flex; flex-direction: column; }
+.charts { container-type: inline-size; }
+.chart-list { display: flex; flex: 1 1 auto; flex-direction: column; }
+.chart-wrap { min-width: 0; position: relative; display: flex; flex-direction: column; }
 .chart-wrap[open] { flex: 1 1 0px; }
 .chart-wrap[open]::details-content { display: flex; flex: 1 1 auto; flex-direction: column; }
 .chart-wrap + .chart-wrap { border-top: 1px solid var(--border); }
@@ -168,10 +170,26 @@ summary { cursor: pointer; font-weight: 600; }
 /* The canvas follows the layout via ResizeObserver. Its last rendered size
    must not contribute to the grid's intrinsic size when a chart is restored. */
 .chart { flex: 1 1 0px; width: 100%; min-height: 140px; contain: size; }
-.chart-wrap.time-axis[open]:not(.expanded) { flex-basis: 40px; }
+.chart-wrap.time-axis[open]:not(.expanded) { flex-basis: 20px; }
 .detailed .chart { min-height: 260px; }
 .chart-wrap.expanded { flex: 0 0 auto; }
 .chart-wrap.expanded .chart { min-height: max(260px, 65dvh); }
+
+.history-navigation { border-top: 1px solid var(--border); padding-top: 5px; }
+.history-navigation span { color: var(--muted); font-size: 12px; }
+.history-navigator { width: 100%; height: 32px; contain: size; }
+.history-navigator:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+
+@container (min-width: 960px) {
+  .horizontal-charts .chart-list {
+    --chart-columns: 3;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 14px;
+  }
+  .horizontal-charts .chart-wrap + .chart-wrap { border-top: 0; }
+  .horizontal-charts .chart-wrap.expanded[open] { grid-column: 1 / -1; }
+}
 
 .expand-chart {
   position: absolute;
@@ -222,3 +240,73 @@ td, th { padding: 4px 7px; border-bottom: 1px solid var(--border); white-space: 
   .chart-wrap summary span { margin-left: 3px; }
   .meter-row { flex-wrap: wrap; }
 }
+
+/* Give the charts the full row and move the optional key below them. */
+@media (min-width: 1020px) {
+  .horizontal-charts .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto 1fr auto; }
+  .horizontal-charts .charts, .horizontal-charts .legend { grid-column: 1 / -1; grid-row: auto; }
+}
+
+/* Telemetry export acknowledgement dialog — dark theme, layout-independent overlay. */
+.export-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(3, 7, 15, 0.62);
+}
+.export-dialog[hidden] { display: none; }
+.export-dialog-card {
+  width: min(460px, 100%);
+  max-height: 90dvh;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px 20px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.export-dialog-card h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: #e6edf3;
+  font-weight: 700;
+}
+.export-status { margin: 0 0 14px; font-size: 13px; color: var(--green); }
+.export-status.error { color: var(--red); }
+.export-kv {
+  margin: 0 0 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 150px) minmax(0, 1fr);
+  gap: 6px 16px;
+  align-items: baseline;
+}
+.export-kv dt { color: var(--muted); font-size: 12px; }
+.export-kv dd {
+  margin: 0;
+  text-align: right;
+  font-size: 13px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.export-filename {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  color: var(--blue);
+}
+.export-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.export-actions button {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 14px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.export-actions button:hover { border-color: var(--blue); }
+.export-actions button.primary { background: var(--blue); color: #0d1117; border-color: var(--blue); font-weight: 600; }
+.export-actions button.primary:hover { background: #79b8ff; }

@@ -74,10 +74,14 @@ _EPILOG = textwrap.dedent("""\
       percentage scale displayed below the charts to reveal small changes.
 
     CHART LEGEND
-      Green       Observed generation
-      Yellow      Observed prefill
-      Purple      Reconstructed prefill average
-      Blue        Estimated context
+      Green       Observed runner generation rate.
+      Yellow      Observed prefill from counter changes over journal time.
+      Purple      Reported prefill average attributed to an eligible interval.
+      Blue        Point-in-time context estimate.
+
+      Prefill shows tokens/s whilst active, including partial intervals.
+      Insufficient or ambiguous journal evidence can leave gaps.
+
       Dim green   Held generation (LOCF)
       Dim yellow  Held prefill (LOCF)
       Dim blue    Estimated context (LOCF)

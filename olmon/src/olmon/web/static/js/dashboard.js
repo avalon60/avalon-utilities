@@ -24,6 +24,7 @@
     locf: true,
     legend: true,
     displayMode: 'compact',
+    chartLayout: 'vertical',
     adaptiveCtx: true,
     live: true,
     paused: false,
@@ -51,6 +52,7 @@
       if ([300, 900, 3600, 21600, 86400].includes(p.rangeSec)) state.rangeSec = p.rangeSec;
       if (typeof p.locf === 'boolean') state.locf = p.locf;
       if (p.displayMode === 'compact' || p.displayMode === 'detailed') state.displayMode = p.displayMode;
+      if (p.chartLayout === 'horizontal') state.chartLayout = p.chartLayout;
       if (typeof p.legend === 'boolean') state.legend = p.legend;
       if (typeof p.adaptiveCtx === 'boolean') state.adaptiveCtx = p.adaptiveCtx;
     } catch (e) { /* ignore malformed prefs */ }
@@ -59,7 +61,7 @@
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
         rangeSec: state.rangeSec, locf: state.locf, legend: state.legend,
-        adaptiveCtx: state.adaptiveCtx, displayMode: state.displayMode
+        adaptiveCtx: state.adaptiveCtx, displayMode: state.displayMode, chartLayout: state.chartLayout
       }));
     } catch (e) { /* storage may be unavailable */ }
   }
@@ -227,8 +229,13 @@
   }
 
   // --- history + charts ---
-  let charts = {};
-  let _settingWindow = false;
+  const charts = {};
+  const HISTORY_ZOOM = 'history-window';
+  let navigator;
+  let timeDomain;
+  let timeWindow;
+  const chartLayoutOptions = new WeakMap();
+  const chartList = document.getElementById('chartList');
 
   function sortedSamples() {
     const arr = Array.from(state.history.values());
@@ -254,9 +261,7 @@
   const VALUE_KEY = { gen: 'generation', prefill: 'prefill', ctx: 'context' };
   const MAX_RENDER_POINTS = 6000;
 
-  function seriesData(chartKey) {
-    let samples = sortedSamples();
-    if (samples.length > MAX_RENDER_POINTS) samples = samples.slice(-MAX_RENDER_POINTS);
+  function seriesData(chartKey, samples) {
     const key = VALUE_KEY[chartKey];
     const locfAffected = chartKey === 'gen' || chartKey === 'prefill';
     return SERIES_SPECS[chartKey].map(spec => {
@@ -305,9 +310,11 @@
     return {
       animation: false,
       series: series,
-      grid: { left: 56, right: 24, top: 25, bottom: 52 },
+      grid: { left: 56, right: 24, top: 25, bottom: 28 },
       tooltip: {
-        trigger: 'axis', axisPointer: { type: 'cross' },
+        trigger: 'axis', axisPointer: { type: 'cross' }, confine: true,
+        backgroundColor: '#16263d', borderColor: '#283c58',
+        textStyle: { color: '#e0e8f3', fontSize: 12 },
         formatter: function (params) {
           if (!params || !params.length) return '';
           const t = new Date(params[0].axisValue);
@@ -315,105 +322,201 @@
           for (const p of params) {
             if (p.value && p.value[1] !== null && p.value[1] !== undefined) {
               const unit = isCtx ? '%' : ' t/s';
+              const quality = p.data?.q;
+              const basis = quality === 'zero' ? 'confirmed zero'
+                : quality === 'carried_forward' ? 'held value'
+                : isCtx ? 'point-in-time estimate'
+                : chartKey === 'gen' ? 'runner rolling rate'
+                : quality === 'reconstructed' ? 'reported prompt average'
+                : 'active-phase counter rate';
               out += '<span style="color:' + p.color + '">●</span> ' + p.seriesName + ': ' +
                 Number(p.value[1]).toFixed(2) + unit +
-                (p.data && p.data.q ? ' <span style="color:#8b949e">(' + p.data.q + ')</span>' : '') + '<br/>';
+                (quality ? ' <span style="color:#a4b4c9">(' + quality + ', ' + basis + ')</span>' : '') + '<br/>';
             }
           }
           return out || t.toLocaleString();
         }
       },
-      legend: { type: 'scroll', top: 0, left: 50, right: 24, textStyle: { color: COLORS.text, fontSize: 12 }, show: state.legend },
-      xAxis: { type: 'time', axisLabel: { color: COLORS.muted }, axisLine: { lineStyle: { color: COLORS.muted } } },
+      legend: {
+        type: 'scroll', top: 0, left: 50, right: 24, show: state.legend,
+        textStyle: { color: COLORS.text, fontSize: 12 },
+        pageTextStyle: { color: '#a4b4c9' },
+        pageIconColor: COLORS.blue, pageIconInactiveColor: '#526581'
+      },
+      xAxis: { type: 'time', axisLabel: { color: COLORS.muted, hideOverlap: true }, axisLine: { lineStyle: { color: COLORS.muted } } },
       yAxis: Object.assign({
         type: 'value', splitNumber: 4,
         axisLabel: { color: COLORS.muted }, splitLine: { lineStyle: { color: '#222831' } }
       }, axis),
-      dataZoom: [
-        { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
-        { type: 'slider', xAxisIndex: 0, height: 18, bottom: 5, filterMode: 'none',
-          textStyle: { color: COLORS.muted }, borderColor: COLORS.muted }
-      ]
+      dataZoom: [{ id: HISTORY_ZOOM, type: 'inside', xAxisIndex: 0, filterMode: 'none' }]
     };
   }
 
   function initCharts() {
-    ['gen', 'prefill', 'ctx'].forEach(key => {
-      const dom = document.getElementById({gen: 'genChart', prefill: 'prefillChart', ctx: 'contextChart'}[key]);
-      const chart = echarts.init(dom, 'dark');
-      chart.setOption(baseOption(key));
-      chart.on('datazoom', function () {
-        if (!_settingWindow) { state.live = false; syncLiveBtn(); }
-      });
-      charts[key] = chart;
-      new ResizeObserver(() => {
-        if (dom.clientWidth && dom.clientHeight) chart.resize();
-      }).observe(dom);
-    });
-    if (typeof echarts.connect === 'function') {
-      echarts.connect([charts.gen, charts.prefill, charts.ctx]);
+    for (const [key, id] of Object.entries({gen: 'genChart', prefill: 'prefillChart', ctx: 'contextChart'})) {
+      charts[key] = initChart(id, baseOption(key));
     }
+    navigator = initChart('historyNavigator', {
+      animation: false,
+      grid: { left: 20, right: 20, top: 0, bottom: 0 },
+      xAxis: { type: 'time', show: false },
+      yAxis: { show: false },
+      series: [],
+      dataZoom: [{
+        id: HISTORY_ZOOM, type: 'slider', xAxisIndex: 0, filterMode: 'none',
+        left: 20, right: 20, bottom: 7, height: 18, realtime: true,
+        showDataShadow: false, showDetail: false,
+        backgroundColor: '#16263d', borderColor: '#283c58',
+        fillerColor: 'rgba(88, 166, 255, 0.25)', handleStyle: { color: COLORS.blue }
+      }]
+    });
+    for (const chart of Object.values(charts)) {
+      chart.on('updateAxisPointer', event => syncCrosshair(chart, event));
+    }
+    navigator.getDom().addEventListener('keydown', navigateHistory);
+    new ResizeObserver(syncChartLayout).observe(chartList);
+    applyWindow();
     syncChartLayout();
   }
 
+  function initChart(id, options) {
+    const dom = document.getElementById(id);
+    const chart = echarts.init(dom, 'dark');
+    chart.setOption(options);
+    chart.on('datazoom', () => {
+      const { startValue, endValue } = chart.getOption().dataZoom[0];
+      if (startValue === timeWindow.start && endValue === timeWindow.end) return;
+      timeWindow = { start: startValue, end: endValue };
+      state.live = false;
+      syncLiveBtn();
+      // Update peers only. setOption does not emit a datazoom action.
+      for (const peer of [...Object.values(charts), navigator]) {
+        if (peer !== chart) peer.setOption({
+          dataZoom: [{ id: HISTORY_ZOOM, startValue, endValue }]
+        });
+      }
+    });
+    new ResizeObserver(() => {
+      if (dom.clientWidth && dom.clientHeight) chart.resize();
+    }).observe(dom);
+    return chart;
+  }
+
+  function syncCrosshair(source, event) {
+    // Relay the time coordinate. Series indices and y values are local to
+    // each chart, and one chart can have a reading when another has a gap.
+    const time = event.axesInfo?.find(axis => axis.axisDim === 'x')?.value;
+    for (const chart of Object.values(charts)) {
+      const dom = chart.getDom();
+      if (chart === source || !dom.clientWidth || !dom.clientHeight) continue;
+      const payload = time === undefined ? { currTrigger: 'leave' } : {
+        x: chart.convertToPixel({ xAxisIndex: 0 }, time),
+        y: dom.clientHeight / 2,
+        axesInfo: [{ axisDim: 'x', axisIndex: 0, value: time }]
+      };
+      chart.dispatchAction({ type: 'updateAxisPointer', ...payload }, { silent: true });
+    }
+  }
+
   function syncChartLayout() {
+    if (!navigator) return;
     const wraps = [...document.querySelectorAll('.chart-wrap')];
     const openCharts = wraps.filter(wrap => wrap.open);
     const lastOpen = openCharts[openCharts.length - 1];
+    const horizontal = getComputedStyle(chartList).getPropertyValue('--chart-columns').trim() === '3';
     for (const wrap of wraps) {
-      wrap.classList.toggle('time-axis', wrap === lastOpen);
+      wrap.classList.toggle('time-axis', !horizontal && wrap === lastOpen);
       if (!wrap.open) continue;
       const chart = echarts.getInstanceByDom(wrap.querySelector('.chart'));
       if (!chart) continue;
-      const showTime = wrap === lastOpen || wrap.classList.contains('expanded');
+      const showTime = horizontal || wrap === lastOpen || wrap.classList.contains('expanded');
+      const previous = chartLayoutOptions.get(chart);
+      if (previous?.showTime === showTime && previous.legend === state.legend) continue;
+      chartLayoutOptions.set(chart, { showTime, legend: state.legend });
       // Merge display settings only, preserving the selected dataZoom window.
       chart.setOption({
-        grid: { top: state.legend ? 25 : 10, bottom: showTime ? 52 : 12 },
-        xAxis: { axisLabel: { show: showTime }, axisTick: { show: showTime } },
-        dataZoom: [{}, { show: showTime }]
+        grid: { top: state.legend ? 25 : 10, bottom: showTime ? 28 : 12 },
+        legend: { show: state.legend },
+        xAxis: { axisLabel: { show: showTime }, axisTick: { show: showTime } }
       });
     }
   }
 
-  function updateCharts() {
-    if (!charts.gen || !charts.prefill || !charts.ctx) return;
-    ['gen', 'prefill', 'ctx'].forEach(key => {
-      const data = seriesData(key);
-      charts[key].setOption({ series: data.map((d, i) => ({ data: d })) });
-    });
-    if (state.adaptiveCtx) {
-      const axis = contextAxis();
-      charts.ctx.setOption({ yAxis: { min: axis.min, max: axis.max } });
+  function updateCharts(resetWindow = false, redrawSeries = true) {
+    if (!navigator) return;
+    const samples = sortedSamples();
+    const latest = samples.at(-1)?.wall_ms ?? Date.now();
+    const presetStart = latest - state.rangeSec * 1000;
+    const next = resetWindow || !timeWindow || (state.live && !state.paused)
+      ? { start: presetStart, end: latest } : timeWindow;
+    // Include the whole retained timeline and any empty part of the selected
+    // window. Every axis uses these bounds, even if its series have only gaps.
+    const domain = {
+      min: Math.min(samples[0]?.wall_ms ?? latest, next.start, presetStart),
+      max: Math.max(latest, next.end)
+    };
+    const boundsChanged = !timeDomain || domain.min !== timeDomain.min || domain.max !== timeDomain.max;
+    const windowChanged = !timeWindow || next.start !== timeWindow.start || next.end !== timeWindow.end;
+    const timeOptions = {};
+    if (boundsChanged) timeOptions.xAxis = domain;
+    if (boundsChanged || windowChanged) {
+      timeOptions.dataZoom = [{ id: HISTORY_ZOOM, startValue: next.start, endValue: next.end }];
+      navigator.setOption(timeOptions);
     }
-    if (state.live && !state.paused) applyWindow();
-  }
+    timeDomain = domain;
+    timeWindow = next;
 
-  function latestWallMs() {
-    let max = 0;
-    for (const s of state.history.values()) if (s.wall_ms > max) max = s.wall_ms;
-    return max || Date.now();
+    const rendered = samples.slice(-MAX_RENDER_POINTS);
+    for (const [key, chart] of Object.entries(charts)) {
+      const options = { ...timeOptions };
+      if (redrawSeries) {
+        options.series = seriesData(key, rendered).map(data => ({ data }));
+        if (key === 'ctx') options.yAxis = contextAxis();
+      }
+      if (redrawSeries || boundsChanged || windowChanged) chart.setOption(options);
+    }
   }
 
   function applyWindow() {
-    const end = latestWallMs();
-    const start = end - state.rangeSec * 1000;
-    _settingWindow = true;
-    ['gen', 'prefill', 'ctx'].forEach(key => {
-      charts[key].setOption({ dataZoom: [{ startValue: start, endValue: end }] });
+    updateCharts(true, false);
+  }
+
+  function navigateHistory(event) {
+    const { min, max } = timeDomain;
+    const { start, end } = timeWindow;
+    const span = end - start;
+    let nextStart;
+    let nextSpan = span;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      nextStart = start + span * (event.key === 'ArrowLeft' ? -0.1 : 0.1);
+    } else if (event.key === '+' || event.key === '-') {
+      nextSpan = Math.min(max - min, Math.max(1000, span * (event.key === '+' ? 0.8 : 1.25)));
+      nextStart = start + (span - nextSpan) / 2;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    nextStart = Math.round(Math.max(min, Math.min(max - nextSpan, nextStart)));
+    const nextEnd = Math.min(max, Math.round(nextStart + nextSpan));
+    if (nextStart === start && nextEnd === end) return;
+    navigator.dispatchAction({
+      type: 'dataZoom', dataZoomId: HISTORY_ZOOM, startValue: nextStart, endValue: nextEnd
     });
-    window.setTimeout(function () { _settingWindow = false; }, 0);
   }
 
   // --- exports ---
+  const EXPORT_FORMATS = { csv: 'CSV', json: 'JSON' };
+  const DOWNLOAD_LOCATION = "Your browser's configured download location.";
+  let currentExport = null;
+
   function selectedSamples() {
-    const zoom = charts.gen && charts.gen.getOption().dataZoom[0];
-    const end = zoom && typeof zoom.endValue === 'number' ? zoom.endValue : latestWallMs();
-    const start = zoom && typeof zoom.startValue === 'number' ? zoom.startValue : end - state.rangeSec * 1000;
+    if (!timeWindow) return [];
+    const { start, end } = timeWindow;
     return sortedSamples().filter(s => s.wall_ms >= start && s.wall_ms <= end);
   }
-  function exportCsv() {
+  function buildCsv(samples) {
     const rows = ['timestamp_iso,generation,generation_quality,prefill,prefill_quality,context,context_quality'];
-    for (const s of selectedSamples()) {
+    for (const s of samples) {
       rows.push([
         new Date(s.wall_ms).toISOString(),
         s.generation === null || s.generation === undefined ? '' : s.generation, s.generation_quality,
@@ -421,20 +524,123 @@
         s.context === null || s.context === undefined ? '' : s.context, s.context_quality
       ].join(','));
     }
-    download('olmon-history.csv', rows.join('\n'), 'text/csv');
+    return rows.join('\n');
   }
-  function exportJson() {
-    download('olmon-history.json',
-      JSON.stringify({ exported: new Date().toISOString(), range_seconds: state.rangeSec, samples: selectedSamples() }, null, 2),
-      'application/json');
+  function buildJson(samples) {
+    return JSON.stringify({ exported: new Date().toISOString(), range_seconds: state.rangeSec, samples }, null, 2);
   }
-  function download(name, content, type) {
+  // Timestamped, filesystem-safe and chronologically sortable filename, e.g.
+  // olmon-history-20261223-192415-967.json. Always derived from the export's
+  // creation instant so the name and the dialog's "exported at" match.
+  function pad(value, width) { return String(value).padStart(width, '0'); }
+  function buildExportFilename(format, when) {
+    return 'olmon-history-'
+      + when.getFullYear() + pad(when.getMonth() + 1, 2) + pad(when.getDate(), 2)
+      + '-' + pad(when.getHours(), 2) + pad(when.getMinutes(), 2) + pad(when.getSeconds(), 2)
+      + '-' + pad(when.getMilliseconds(), 3)
+      + '.' + format;
+  }
+  // Exposed as a namespaced, pure helper for deterministic tests and programmatic use.
+  window.olmon = window.olmon || {};
+  window.olmon.buildExportFilename = buildExportFilename;
+  function formatRange(sec) {
+    if (sec % 3600 === 0) return (sec / 3600) + 'h';
+    if (sec % 60 === 0) return (sec / 60) + 'm';
+    return sec + 's';
+  }
+  function download(filename, content, type) {
     const blob = new Blob([content], { type: type });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = name; document.body.appendChild(a); a.click();
+    a.href = url; a.download = filename; document.body.appendChild(a); a.click();
     document.body.removeChild(a); URL.revokeObjectURL(url);
   }
+  function runExport(format) {
+    let samples;
+    let content;
+    try {
+      samples = selectedSamples();
+      content = format === 'json' ? buildJson(samples) : buildCsv(samples);
+    } catch (err) {
+      showExportError(err);
+      return;
+    }
+    const when = new Date();
+    const filename = buildExportFilename(format, when);
+    try {
+      download(filename, content, format === 'json' ? 'application/json' : 'text/csv');
+    } catch (err) {
+      showExportError(err);
+      return;
+    }
+    showExportAck({
+      filename: filename,
+      format: EXPORT_FORMATS[format],
+      range: formatRange(state.rangeSec),
+      samples: samples.length,
+      created: when,
+      location: DOWNLOAD_LOCATION
+    });
+  }
+  function setExportStatus(text, isError) {
+    const status = document.getElementById('exportStatus');
+    if (!status) return;
+    status.textContent = text;
+    status.className = isError ? 'export-status error' : 'export-status';
+  }
+  function showExportAck(meta) {
+    currentExport = meta;
+    setExportStatus('Download started — your browser will save the file.', false);
+    document.getElementById('exportFilename').textContent = meta.filename;
+    document.getElementById('exportFormat').textContent = meta.format;
+    document.getElementById('exportRange').textContent = meta.range;
+    document.getElementById('exportSamples').textContent = String(meta.samples);
+    document.getElementById('exportCreatedAt').textContent = meta.created.toLocaleString();
+    document.getElementById('exportLocation').textContent = meta.location;
+    const copyBtn = document.getElementById('exportCopyBtn');
+    if (copyBtn) copyBtn.textContent = 'Copy filename';
+    document.getElementById('exportDialog').hidden = false;
+    const okBtn = document.getElementById('exportOkBtn');
+    if (okBtn && typeof okBtn.focus === 'function') okBtn.focus();
+  }
+  function showExportError(err) {
+    setExportStatus('Export failed — no download was started.', true);
+    const dialog = document.getElementById('exportDialog');
+    if (dialog) dialog.hidden = false;
+    if (typeof console !== 'undefined' && console.error) console.error('OLMON telemetry export failed', err);
+  }
+  function dismissExportAck() {
+    const dialog = document.getElementById('exportDialog');
+    if (dialog) dialog.hidden = true;
+    const copyBtn = document.getElementById('exportCopyBtn');
+    if (copyBtn) copyBtn.textContent = 'Copy filename';
+  }
+  function onExportDialogKey(event) {
+    if (!event || event.key !== 'Escape') return;
+    const dialog = document.getElementById('exportDialog');
+    if (dialog && !dialog.hidden) dismissExportAck();
+  }
+  function copyExportFilename() {
+    if (!currentExport) return;
+    const copyBtn = document.getElementById('exportCopyBtn');
+    const finish = (ok) => {
+      if (copyBtn) copyBtn.textContent = ok ? 'Copied' : 'Copy failed';
+      if (typeof window !== 'undefined' && window.setTimeout) {
+        window.setTimeout(function () { if (copyBtn) copyBtn.textContent = 'Copy filename'; }, 1600);
+      }
+    };
+    // Note: the local `navigator` variable (the history navigator) shadows the
+    // global, so the clipboard is reached explicitly via window.navigator.
+    const clipboard = (typeof window !== 'undefined' && window.navigator && window.navigator.clipboard)
+      ? window.navigator.clipboard : null;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      clipboard.writeText(currentExport.filename).then(function () { finish(true); }, function () { finish(false); });
+    } else {
+      finish(false);
+    }
+  }
+  function exportCsv() { runExport('csv'); }
+  function exportJson() { runExport('json'); }
 
   // --- websocket ---
   function applyMessage(msg) {
@@ -511,6 +717,19 @@
         }
       });
     });
+    const layoutBtn = document.getElementById('layoutBtn');
+    function setChartLayout() {
+      const horizontal = state.chartLayout === 'horizontal';
+      layoutBtn.setAttribute('aria-pressed', String(horizontal));
+      document.getElementById('dashboard').classList.toggle('horizontal-charts', horizontal);
+      syncChartLayout();
+    }
+    setChartLayout();
+    layoutBtn.addEventListener('click', () => {
+      state.chartLayout = state.chartLayout === 'horizontal' ? 'vertical' : 'horizontal';
+      setChartLayout();
+      savePrefs();
+    });
     document.querySelectorAll('.chart-wrap').forEach(wrap => {
       wrap.addEventListener('toggle', syncChartLayout);
     });
@@ -539,6 +758,7 @@
     });
     document.getElementById('pauseBtn').addEventListener('click', function () {
       state.paused = !state.paused; syncPauseBtn(); syncLiveBtn();
+      if (!state.paused && state.live) applyWindow();
     });
     const locfBtn = document.getElementById('locfBtn');
     locfBtn.setAttribute('aria-pressed', String(state.locf));
@@ -553,7 +773,6 @@
       state.legend = !state.legend; legendBtn.setAttribute('aria-pressed', String(state.legend));
       savePrefs();
       document.getElementById('chartLegend').hidden = !state.legend;
-      Object.values(charts).forEach(chart => chart.setOption({ legend: { show: state.legend } }));
       syncChartLayout();
     });
     const ctxBtn = document.getElementById('ctxBtn');
@@ -569,6 +788,12 @@
     });
     document.getElementById('csvBtn').addEventListener('click', exportCsv);
     document.getElementById('jsonBtn').addEventListener('click', exportJson);
+
+    const exportOkBtn = document.getElementById('exportOkBtn');
+    if (exportOkBtn) exportOkBtn.addEventListener('click', dismissExportAck);
+    const exportCopyBtn = document.getElementById('exportCopyBtn');
+    if (exportCopyBtn) exportCopyBtn.addEventListener('click', copyExportFilename);
+    document.addEventListener('keydown', onExportDialogKey);
   }
   function setActiveRange(btn) {
     document.querySelectorAll('#ranges button').forEach(b => b.classList.remove('active'));

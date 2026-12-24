@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 import olmon.web.service as service
+from olmon.core import telemetry
 from olmon.config import TelemetryConfig, WebConfig
 from olmon.core.models import HostInfo, Quality, Snapshot, ThroughputSample
 from olmon.web.service import TelemetryService
@@ -99,23 +101,50 @@ def test_broadcast_drops_for_full_queues_without_raising(svc):
     assert q.full()
 
 
-def test_live_tick_broadcasts_new_observed_prefill(
-        online_engine, telemetry_config: TelemetryConfig, web_config: WebConfig) -> None:
-    """Send freshly collected prefill to clients already connected."""
+def test_tick_broadcasts_event_time_corrections(
+        online_engine, monkeypatch, telemetry_config: TelemetryConfig, web_config: WebConfig) -> None:
+    """Send late journal evidence to connected clients at its historical point."""
+    now = 10.0
+    monkeypatch.setattr(telemetry, 'time', SimpleNamespace(monotonic=lambda: now, time=lambda: now))
     svc = TelemetryService(telemetry_config, web_config)
-    svc.engine.prefill_pending.append(120.0)
+    engine = svc.engine
+    engine.snapshot(1)
+    now = 15.0
+    engine.snapshot(2)
+    engine._cycle_corrections.clear()
+    for stamp, message in [
+        (11, 'new prompt, n_ctx_slot = 8192, task.n_tokens = 160'),
+        (12, 'prompt processing progress n_tokens = 160 n_past = 120'),
+        (13, 'n_gen = 100, tg = 20.5 t/s, tg_3s = 25.0'),
+        (17, 'prompt eval time = 2000 ms / 160 tokens (12.5 ms per token, 80.0 tokens per second)'),
+    ]:
+        engine.journal._records.append({
+            '_BOOT_ID': engine.boot_id, '_SYSTEMD_INVOCATION_ID': 'invocation',
+            '_STREAM_ID': 'runner', '__MONOTONIC_TIMESTAMP': str(stamp * 1_000_000),
+            'MESSAGE': f'id 1 | task 2 | {message}',
+        })
     client = svc.register(1)
+    original_broadcast = svc._broadcast
 
-    svc.start()
-    try:
-        tick = client.get(timeout=2.0)
-        assert tick['type'] == 'tick'
-        assert tick['corrections'] == []
-        assert tick['appended'] == tick['snapshot']['history'][-1]
-        assert tick['appended']['prefill'] == 120.0
-        assert tick['appended']['prefill_quality'] == Quality.OBSERVED
-    finally:
-        svc.stop()
+    def broadcast_once(message):
+        original_broadcast(message)
+        svc._stop.set()
+
+    monkeypatch.setattr(svc, '_broadcast', broadcast_once)
+    now = 20.0
+    svc._run()
+
+    tick = client.get_nowait()
+    assert tick['type'] == 'tick'
+    assert tick['appended'] == tick['snapshot']['history'][-1]
+    corrected = tick['snapshot']['history'][1]
+    assert corrected in tick['corrections']
+    assert corrected['generation'] == 25.0
+    assert corrected['prefill'] == 80.0
+    assert corrected['prefill_quality'] == Quality.RECONSTRUCTED
+    assert corrected['context'] == 100.0 * 220 / 8192
+    assert corrected['context_quality'] == Quality.OBSERVED
+    assert corrected == svc.history_dicts()[1]
 
 
 def test_start_runs_and_stop_cleans_up(svc):

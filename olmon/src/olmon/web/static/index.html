@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>OLMON — Ollama Monitor</title>
-  <link rel="stylesheet" href="css/dashboard.css?v=3">
+  <link rel="stylesheet" href="css/dashboard.css?v=5">
 </head>
 <!-- Codex-assisted generated/modified.
      Codex SDK reviewability guardrails followed. -->
@@ -33,6 +33,8 @@
       <button id="ctxBtn" title="Toggle adaptive / fixed context scale" aria-pressed="false">Adaptive</button>
       <button id="csvBtn" title="Export the selected history range as CSV">CSV</button>
       <button id="jsonBtn" title="Export the selected history range as JSON">JSON</button>
+      <button id="layoutBtn" type="button" aria-pressed="false"
+        title="Show charts side by side when space allows">Side by side</button>
       <div class="ranges" role="group" aria-label="Display mode">
         <button id="compactBtn" type="button" aria-pressed="true">Compact</button>
         <button id="detailedBtn" type="button" aria-pressed="false">Detailed</button>
@@ -62,28 +64,36 @@
       <div id="resources"></div>
     </details>
     <section class="panel charts" aria-label="History charts">
-      <details class="chart-wrap" open>
-        <summary>Generation throughput <span>t/s</span></summary>
-        <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
-        <div class="chart" id="genChart" role="img" aria-label="Generation throughput history"></div>
-      </details>
-      <details class="chart-wrap" open>
-        <summary>Prefill throughput <span>t/s</span></summary>
-        <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
-        <div class="chart" id="prefillChart" role="img" aria-label="Prefill throughput history"></div>
-      </details>
-      <details class="chart-wrap" open>
-        <summary>Context utilisation <span>%</span></summary>
-        <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
-        <div class="chart" id="contextChart" role="img" aria-label="Context utilisation history"></div>
-      </details>
+      <div id="chartList" class="chart-list">
+        <details class="chart-wrap" open>
+          <summary>Generation throughput <span>t/s</span></summary>
+          <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+          <div class="chart" id="genChart" role="img" aria-label="Generation throughput history"></div>
+        </details>
+        <details class="chart-wrap" open>
+          <summary>Prefill throughput <span>t/s</span></summary>
+          <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+          <div class="chart" id="prefillChart" role="img" aria-label="Prefill throughput history"></div>
+        </details>
+        <details class="chart-wrap" open>
+          <summary>Context utilisation <span>%</span></summary>
+          <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+          <div class="chart" id="contextChart" role="img" aria-label="Context utilisation history"></div>
+        </details>
+      </div>
+      <div class="history-navigation">
+        <span id="historyNavigatorLabel">Shared time range</span>
+        <div id="historyNavigator" class="history-navigator" role="group" tabindex="0"
+          aria-labelledby="historyNavigatorLabel"
+          title="Drag to pan or resize. Use Left and Right to pan, and + or − to zoom."></div>
+      </div>
     </section>
     <aside id="chartLegend" class="panel legend" aria-label="Chart legend">
       <h2>Chart legend</h2>
       <dl>
-        <dt class="generation">━ Observed generation</dt><dd>Measured generation throughput, in tokens per second.</dd>
-        <dt class="prefill-key">━ Observed prefill</dt><dd>Measured prompt evaluation throughput.</dd>
-        <dt class="reconstruction">┄ Reconstructed prefill average</dt><dd>Reported average backfilled over the prefill interval; not a live measurement.</dd>
+        <dt class="generation">━ Observed generation</dt><dd>Runner-reported rolling generation rate, in tokens per second.</dd>
+        <dt class="prefill-key">━ Observed prefill</dt><dd>Prompt counter change divided by elapsed journal time, in active-phase tokens per second.</dd>
+        <dt class="reconstruction">┄ Reconstructed prefill average</dt><dd>Runner-reported prompt evaluation average attributed to an eligible historical interval. A partial interval retains the full active-phase rate.</dd>
         <dt class="context-key">━ Estimated context</dt><dd>Estimated used tokens as a percentage of model capacity.</dd>
         <dt class="generation">┄ Generation (LOCF)</dt><dd>Last usable generation rate carried forward.</dd>
         <dt class="prefill-key">┄ Prefill (LOCF)</dt><dd>Last usable prefill rate carried forward.</dd>
@@ -101,7 +111,26 @@
     <span id="footnote"></span>
   </footer>
 
+  <div id="exportDialog" class="export-dialog" role="dialog" aria-modal="true" aria-labelledby="exportDialogTitle" hidden>
+    <div class="export-dialog-card">
+      <h2 id="exportDialogTitle">Telemetry export</h2>
+      <p id="exportStatus" class="export-status" role="status">Download started.</p>
+      <dl class="export-kv">
+        <dt>Suggested filename</dt><dd id="exportFilename" class="export-filename">—</dd>
+        <dt>Format</dt><dd id="exportFormat">—</dd>
+        <dt>History range</dt><dd id="exportRange">—</dd>
+        <dt>Exported samples</dt><dd id="exportSamples">—</dd>
+        <dt>Exported at</dt><dd id="exportCreatedAt">—</dd>
+        <dt>Download location</dt><dd id="exportLocation">Your browser's configured download location.</dd>
+      </dl>
+      <div class="export-actions">
+        <button id="exportCopyBtn" type="button">Copy filename</button>
+        <button id="exportOkBtn" type="button" class="primary">OK</button>
+      </div>
+    </div>
+  </div>
+
   <script src="vendor/echarts.min.js"></script>
-  <script src="js/dashboard.js?v=5"></script>
+  <script src="js/dashboard.js?v=8"></script>
 </body>
 </html>

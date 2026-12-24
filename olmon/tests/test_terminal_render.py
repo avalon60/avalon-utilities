@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 
 from olmon.core.models import (ContextScale, HostInfo, ModelInfo,
-                              RequestInfo, Snapshot, ThroughputSample)
+                              Quality, RequestInfo, Snapshot, ThroughputSample)
 from olmon.terminal.renderer import render
 
 
@@ -112,3 +112,23 @@ def test_render_narrow_terminal_still_produces_output():
     lines = render(_snapshot(), width=40, colour=False, unicode=False)
     assert lines
     assert 'Q Quit' in lines[-1]
+
+
+def test_terminal_and_snapshot_preserve_history_quality():
+    reading = ThroughputSample(10.0, 23.0, Quality.CARRIED_FORWARD,
+                               80.0, Quality.RECONSTRUCTED,
+                               12.5, Quality.CARRIED_FORWARD, 10_000)
+    snapshot = _snapshot(history=[reading],
+                         context_scale=ContextScale(0.0, 100.0, 12.5, True))
+    lines = render(snapshot, width=100, unicode=False, colour=False,
+                   locf=False, show_legend=False)
+    assert any('Generation rate' in line and '?' in line for line in lines)
+    assert any('Prefill rate' in line and 'r' in line.split()[2]
+               and '80.0 t/s' in line for line in lines)
+    assert any('Context usage' in line and '~12.50%' in line for line in lines)
+    exported, = snapshot.to_dict()['history']
+    assert exported['generation_quality'] == Quality.CARRIED_FORWARD
+    assert exported['prefill'] == 80.0
+    assert exported['prefill_quality'] == Quality.RECONSTRUCTED
+    assert exported['context'] == 12.5
+    assert exported['context_quality'] == Quality.CARRIED_FORWARD
