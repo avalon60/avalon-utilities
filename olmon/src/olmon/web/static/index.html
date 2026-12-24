@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>OLMON — Ollama Monitor</title>
-  <link rel="stylesheet" href="css/dashboard.css?v=6">
+  <link rel="stylesheet" href="css/dashboard.css?v=7">
 </head>
 <!-- Codex-assisted generated/modified.
      Codex SDK reviewability guardrails followed. -->
@@ -90,20 +90,29 @@
     </section>
     <aside id="chartLegend" class="panel legend" aria-label="Chart legend">
       <h2>Chart legend</h2>
+      <h3>Generation</h3>
       <dl>
-        <dt class="generation">━ Observed generation</dt><dd>Runner-reported rolling generation rate, in tokens per second.</dd>
-        <dt class="prefill-key">━ Observed prefill</dt><dd>Newly processed prompt counter change divided by elapsed source journal time, in active-phase tokens per second. Cached tokens are excluded.</dd>
-        <dt class="reconstruction">┄ Reconstructed prefill average</dt><dd>Runner-reported prompt evaluation average attributed to an eligible historical interval. A partial interval retains the full active-phase rate.</dd>
-        <dt class="context-key">━ Estimated context</dt><dd>Fresh telemetry-derived occupancy estimate as a percentage of slot capacity (solid blue). Cache positions include the retained prefix; rounded progress gives an approximate position. Prompt length alone is planned work, not occupied context.</dd>
-        <dt class="generation">┄ Generation (LOCF)</dt><dd>Last usable generation rate carried forward.</dd>
-        <dt class="prefill-key">┄ Prefill (LOCF)</dt><dd>Last usable prefill rate carried forward.</dd>
-        <dt class="context-key">┄ Context (LOCF)</dt><dd>Previous attributable occupancy estimate carried forward (dashed blue), independent of the throughput LOCF toggle and expiry. A reset or broken attribution leaves a gap.</dd>
-        <dt>● Known zero</dt><dd>A confirmed zero at the baseline, not missing data.</dd>
-        <dt>Gap · Unknown</dt><dd>No usable observation, expired throughput hold or disabled LOCF; never converted to zero.</dd>
-        <dt>~ Estimate prefix</dt><dd>Model context counts are estimates. Throughput uses individual bars, with dimmer colours for LOCF; retained context uses dashed lines and markers. Confirmed zeros appear at the baseline.</dd>
-        <dt>Empty history</dt><dd>No collected samples yet for this period. Collection continues while paused or disconnected.</dd>
+        <dt class="generation">Observed generation</dt><dd>Ollama’s rolling average of generated tokens per second.</dd>
+        <dt class="generation">Generation (LOCF)</dt><dd>Dim green bars repeat the last known generation rate.</dd>
       </dl>
-      <p>LOCF = last observation carried forward. Throughput holds stop at request boundaries or configured expiry. Legend colours match the charts.</p>
+      <h3>Prefill</h3>
+      <dl>
+        <dt class="prefill-key">Observed prefill</dt><dd>New prompt tokens processed per second while prefill is active. This excludes cached tokens.</dd>
+        <dt class="prefill-key">Prefill (LOCF)</dt><dd>Dim amber bars repeat the last known prefill rate.</dd>
+        <dt class="reconstruction">Reconstructed prefill average</dt><dd>Purple bars show the average rate Ollama reported after processing the prompt, even when prefill took up only part of the interval.</dd>
+      </dl>
+      <h3>Context</h3>
+      <dl>
+        <dt class="context-key">━ Estimated context</dt><dd>The solid blue line shows the estimated percentage of context in use, including cached tokens. A new request can start at 0% if it clears the cache.</dd>
+        <dt class="context-key">┄ Context (LOCF)</dt><dd>Dashed blue lines and dim dots repeat the last estimate while OLMON can link it to the active request. The LOCF button and time limit apply only to generation and prefill.</dd>
+      </dl>
+      <h3>Common</h3>
+      <dl>
+        <dt>Known zero</dt><dd>OLMON recorded zero. Look for a tiny bar at 0 tokens per second or a blue dot at 0%. Hover to see “confirmed zero”.</dd>
+        <dt>Gap · Unknown</dt><dd>OLMON took a sample but has no value to show for this chart. For example, context can be unknown between requests.</dd>
+        <dt>Empty history</dt><dd>OLMON has no samples for this period. Collection continues while the view is paused or disconnected.</dd>
+        <dt>LOCF · Last observation carried forward</dt><dd>OLMON repeats a previous value. For generation and prefill, this stops when the request ends, the time limit expires or you switch LOCF off.</dd>
+      </dl>
     </aside>
   </main>
 
@@ -133,6 +142,6 @@
   </div>
 
   <script src="vendor/echarts.min.js"></script>
-  <script src="js/dashboard.js?v=9"></script>
+  <script src="js/dashboard.js?v=10"></script>
 </body>
 </html>

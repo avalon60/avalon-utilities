@@ -6,4 +6,4 @@ local system resources. It provides a terminal dashboard by default and an
 optional browser-based dashboard built on a shared telemetry core.
 """
 
-__version__ = "0.3.4"
+__version__ = "0.3.5"

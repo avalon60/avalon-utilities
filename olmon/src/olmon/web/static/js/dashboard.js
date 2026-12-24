@@ -123,7 +123,7 @@
   }
 
   function contextUsed(model) {
-    return (model.context_used == null ? 'Unknown' : '~' + fmtNum(model.context_used)) +
+    return (model.context_used == null ? 'Unknown' : '<abbr title="Approximately">~</abbr>' + fmtNum(model.context_used)) +
       (model.context_percent == null ? '' : ' (' + model.context_percent.toFixed(2) + '%)') +
       (model.context_quality === 'retained' ? ' <span class="tag retained">retained</span>' : '');
   }
