@@ -24,7 +24,7 @@ SPEC.loader.exec_module(tools)
 def project(tmp_path, monkeypatch):
     """Provide a scratch release project with a fixed starting version."""
     files = {
-        "pyproject.toml": '[project]\nname = "olmon"\nversion = "0.2.0"\n',
+        "pyproject.toml": '[project]\nname = "avalon-olmon"\nversion = "0.2.0"\n',
         "README.md": "# OLMON fixture\n",
         "src/olmon/__init__.py": '__version__ = "0.2.0"\n',
     }
@@ -65,7 +65,7 @@ def test_build_and_publish_only_current_integrity_checked_pair(project, monkeypa
         if "build" in arguments:
             output = Path(arguments[-1])
             output.mkdir()
-            for name in ("olmon-0.2.0.tar.gz", "olmon-0.2.0-py3-none-any.whl"):
+            for name in ("avalon_olmon-0.2.0.tar.gz", "avalon_olmon-0.2.0-py3-none-any.whl"):
                 (output / name).write_bytes(b"fixture")
 
     monkeypatch.setattr(tools, "_run", run)
@@ -81,7 +81,7 @@ def test_build_and_publish_only_current_integrity_checked_pair(project, monkeypa
         tools.publish_release("0.2.0", "custom", False)
     with pytest.raises(ValueError):
         tools.build_release("0.2.0")
-    (directory / "olmon-0.2.0.tar.gz").write_bytes(b"tampered")
+    (directory / "avalon_olmon-0.2.0.tar.gz").write_bytes(b"tampered")
     with pytest.raises(ValueError):
         tools.release_files("0.2.0")
 
@@ -91,7 +91,7 @@ def test_source_change_blocks_existing_release(project, monkeypatch):
     def build(arguments, cwd=None):
         output = Path(arguments[-1])
         output.mkdir()
-        for name in ("olmon-0.2.0.tar.gz", "olmon-0.2.0-py3-none-any.whl"):
+        for name in ("avalon_olmon-0.2.0.tar.gz", "avalon_olmon-0.2.0-py3-none-any.whl"):
             (output / name).write_bytes(b"fixture")
     monkeypatch.setattr(tools, "_run", build)
     tools.build_release("0.2.0")
@@ -167,7 +167,7 @@ def test_failed_build_never_creates_release(project, monkeypatch):
 def test_generated_egg_info_does_not_invalidate_source_digest(project):
     """Setuptools build metadata cannot make every release appear stale."""
     before = tools._source_digest()
-    generated = project / "src/olmon.egg-info"
+    generated = project / "src/avalon_olmon.egg-info"
     generated.mkdir()
     (generated / "PKG-INFO").write_text("generated metadata", encoding="utf-8")
     assert tools._source_digest() == before

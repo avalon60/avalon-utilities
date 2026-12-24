@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "olmon"
+name = "avalon-olmon"
 version = "0.3.5"
 description = "Read-only Ollama monitor with terminal and optional web dashboards"
 readme = "README.md"
