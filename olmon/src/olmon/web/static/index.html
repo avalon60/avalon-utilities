@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>OLMON — Ollama Monitor</title>
-  <link rel="stylesheet" href="css/dashboard.css?v=5">
+  <link rel="stylesheet" href="css/dashboard.css?v=6">
 </head>
 <!-- Codex-assisted generated/modified.
      Codex SDK reviewability guardrails followed. -->
@@ -115,8 +115,10 @@
     <div class="export-dialog-card">
       <h2 id="exportDialogTitle">Telemetry export</h2>
       <p id="exportStatus" class="export-status" role="status">Download started.</p>
+      <label class="export-label" for="exportFilename">Suggested filename</label>
+      <textarea id="exportFilename" class="export-filename" rows="1" readonly spellcheck="false"></textarea>
+      <p id="exportCopyStatus" role="status"></p>
       <dl class="export-kv">
-        <dt>Suggested filename</dt><dd id="exportFilename" class="export-filename">—</dd>
         <dt>Format</dt><dd id="exportFormat">—</dd>
         <dt>History range</dt><dd id="exportRange">—</dd>
         <dt>Exported samples</dt><dd id="exportSamples">—</dd>
@@ -131,6 +133,6 @@
   </div>
 
   <script src="vendor/echarts.min.js"></script>
-  <script src="js/dashboard.js?v=8"></script>
+  <script src="js/dashboard.js?v=9"></script>
 </body>
 </html>

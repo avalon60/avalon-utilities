@@ -312,7 +312,11 @@
       series: series,
       grid: { left: 56, right: 24, top: 25, bottom: 28 },
       tooltip: {
-        trigger: 'axis', axisPointer: { type: 'cross' }, confine: true,
+        trigger: 'axis', confine: true,
+        axisPointer: {
+          type: 'cross',
+          label: { backgroundColor: '#16263d', borderColor: '#283c58', borderWidth: 1, color: '#e0e8f3' }
+        },
         backgroundColor: '#16263d', borderColor: '#283c58',
         textStyle: { color: '#e0e8f3', fontSize: 12 },
         formatter: function (params) {
@@ -591,19 +595,22 @@
   function showExportAck(meta) {
     currentExport = meta;
     setExportStatus('Download started — your browser will save the file.', false);
-    document.getElementById('exportFilename').textContent = meta.filename;
+    document.getElementById('exportFilename').value = meta.filename;
     document.getElementById('exportFormat').textContent = meta.format;
     document.getElementById('exportRange').textContent = meta.range;
     document.getElementById('exportSamples').textContent = String(meta.samples);
     document.getElementById('exportCreatedAt').textContent = meta.created.toLocaleString();
     document.getElementById('exportLocation').textContent = meta.location;
+    document.getElementById('exportCopyStatus').textContent = '';
     const copyBtn = document.getElementById('exportCopyBtn');
-    if (copyBtn) copyBtn.textContent = 'Copy filename';
+    copyBtn.disabled = false;
+    copyBtn.textContent = 'Copy filename';
     document.getElementById('exportDialog').hidden = false;
     const okBtn = document.getElementById('exportOkBtn');
     if (okBtn && typeof okBtn.focus === 'function') okBtn.focus();
   }
   function showExportError(err) {
+    currentExport = null;
     setExportStatus('Export failed — no download was started.', true);
     const dialog = document.getElementById('exportDialog');
     if (dialog) dialog.hidden = false;
@@ -612,31 +619,49 @@
   function dismissExportAck() {
     const dialog = document.getElementById('exportDialog');
     if (dialog) dialog.hidden = true;
-    const copyBtn = document.getElementById('exportCopyBtn');
-    if (copyBtn) copyBtn.textContent = 'Copy filename';
+    currentExport = null;
   }
   function onExportDialogKey(event) {
     if (!event || event.key !== 'Escape') return;
     const dialog = document.getElementById('exportDialog');
     if (dialog && !dialog.hidden) dismissExportAck();
   }
-  function copyExportFilename() {
-    if (!currentExport) return;
-    const copyBtn = document.getElementById('exportCopyBtn');
-    const finish = (ok) => {
-      if (copyBtn) copyBtn.textContent = ok ? 'Copied' : 'Copy failed';
-      if (typeof window !== 'undefined' && window.setTimeout) {
-        window.setTimeout(function () { if (copyBtn) copyBtn.textContent = 'Copy filename'; }, 1600);
+  async function copyExportFilename() {
+    const target = currentExport;
+    if (!target) return;
+    const field = document.getElementById('exportFilename');
+    const button = document.getElementById('exportCopyBtn');
+    const status = document.getElementById('exportCopyStatus');
+    status.textContent = '';
+    button.textContent = 'Copy filename';
+    button.disabled = true;
+    let copied = false;
+    try {
+      // The history navigator shadows the browser's global navigator.
+      const clipboard = window.navigator.clipboard;
+      if (typeof clipboard?.writeText === 'function') {
+        await clipboard.writeText(target.filename);
+        copied = true;
       }
-    };
-    // Note: the local `navigator` variable (the history navigator) shadows the
-    // global, so the clipboard is reached explicitly via window.navigator.
-    const clipboard = (typeof window !== 'undefined' && window.navigator && window.navigator.clipboard)
-      ? window.navigator.clipboard : null;
-    if (clipboard && typeof clipboard.writeText === 'function') {
-      clipboard.writeText(currentExport.filename).then(function () { finish(true); }, function () { finish(false); });
+    } catch {
+      // Permission policies can block access or reject the write.
+    }
+    if (currentExport !== target) return;
+    if (!copied) {
+      field.focus();
+      field.select();
+      // Older browsers and insecure HTTP origins may still allow selection-based copying.
+      try {
+        copied = document.execCommand?.('copy') === true;
+      } catch {
+        // Leave the filename selected for manual copying.
+      }
+    }
+    button.disabled = false;
+    if (copied) {
+      button.textContent = 'Copied';
     } else {
-      finish(false);
+      status.textContent = 'Automatic copy failed. Press Ctrl+C or ⌘C, or touch and hold the filename and choose Copy.';
     }
   }
   function exportCsv() { runExport('csv'); }

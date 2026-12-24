@@ -79,7 +79,7 @@ filename if using a different version):
 
 ```bash
 python3 -m venv ~/olmon-venv
-~/olmon-venv/bin/python -m pip install "./olmon-0.3.3-py3-none-any.whl[web]"
+~/olmon-venv/bin/python -m pip install "./olmon-0.3.4-py3-none-any.whl[web]"
 ~/olmon-venv/bin/olmon --web --host 127.0.0.1:11434
 ```
 
@@ -591,7 +591,7 @@ OLMON ships as a standard source distribution and wheel:
 
 ```bash
 pip install build
-python -m build                 # produces dist/olmon-0.3.3.tar.gz and .whl
+python -m build                 # produces dist/olmon-0.3.4.tar.gz and .whl
 ```
 
 The `olmon` console script is provided via the `[project.scripts]` entry point.

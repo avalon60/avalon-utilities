@@ -19,6 +19,9 @@ function dashboard(prefs = new Map()) {
     attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, addEventListener(event, handler) { this.listeners[event] = handler; },
     classList: {toggle() {}, add() {}, remove() {}}
   }]));
+  const filename = elements.get('exportFilename');
+  filename.focus = () => { filename.focused = true; };
+  filename.select = () => { filename.selected = filename.value; };
   const charts = [];
   const timers = [];
   const sockets = [];
@@ -71,6 +74,7 @@ function dashboard(prefs = new Map()) {
     for (const handler of handlers) handler({key, preventDefault() {}, stopPropagation() {}});
   }
   return {elements, charts, timers, sockets, downloads, clipboardCalls, dispatchKeydown,
+    navigator: sandbox.window.navigator, document: sandbox.document,
     buildExportFilename: sandbox.window.olmon.buildExportFilename};
 }
 
@@ -221,6 +225,10 @@ test('Dark tooltips retain series colours, non-null values and measurement quali
     const {tooltip, series} = chart.options[0];
     assert.equal(tooltip.backgroundColor, '#16263d');
     assert.equal(tooltip.textStyle.color, '#e0e8f3');
+    const label = tooltip.axisPointer.label;
+    assert.equal(label.backgroundColor, tooltip.backgroundColor);
+    assert.equal(label.color, tooltip.textStyle.color);
+    assert.equal(label.borderColor, tooltip.borderColor);
     const quality = ['observed', 'carried_forward', 'reconstructed'];
     const time = Date.now();
     const rendered = tooltip.formatter(series.map((entry, index) => ({
@@ -267,7 +275,7 @@ test('CSV export initiates a download and opens the acknowledgement dialog with 
 
   const dialog = d.elements.get('exportDialog');
   assert.equal(dialog.hidden, false, 'The acknowledgement dialog must be shown after download initiation');
-  const filename = d.elements.get('exportFilename').textContent;
+  const filename = d.elements.get('exportFilename').value;
   assert.match(filename, /^olmon-history-\d{8}-\d{6}-\d{3}\.csv$/);
   assert.equal(d.elements.get('exportFormat').textContent, 'CSV');
   assert.match(d.elements.get('exportRange').textContent, /^\d+(m|h|s)$/);
@@ -285,14 +293,75 @@ test('The suggested filename can be copied to the clipboard', async () => {
     {wall_ms: now, generation: 1, generation_quality: 'observed', context: 10, context_quality: 'observed'}
   ]});
   d.elements.get('jsonBtn').listeners.click();
-  const filename = d.elements.get('exportFilename').textContent;
+  const filename = d.elements.get('exportFilename').value;
   assert.match(filename, /^olmon-history-\d{8}-\d{6}-\d{3}\.json$/);
   assert.equal(d.elements.get('exportFormat').textContent, 'JSON');
 
-  d.elements.get('exportCopyBtn').listeners.click();
-  await new Promise(resolve => setImmediate(resolve)); // let clipboard.writeText().then() run
+  await d.elements.get('exportCopyBtn').listeners.click();
+  assert.ok(d.downloads.has(filename));
   assert.deepEqual(d.clipboardCalls, [filename], 'Copy must place exactly the shown filename on the clipboard');
   assert.match(d.elements.get('exportCopyBtn').textContent, /Copied/);
+});
+
+test('Without the Clipboard API the browser can copy the selected CSV filename', async () => {
+  const d = dashboard();
+  delete d.navigator.clipboard;
+  const field = d.elements.get('exportFilename');
+  let copied;
+  d.document.execCommand = command => {
+    if (command !== 'copy') return false;
+    copied = field.selected;
+    return true;
+  };
+  d.elements.get('csvBtn').listeners.click();
+  await d.elements.get('exportCopyBtn').listeners.click();
+  assert.ok(d.downloads.has(copied));
+  assert.equal(copied, field.value);
+  assert.match(d.elements.get('exportCopyBtn').textContent, /Copied/);
+});
+
+for (const failure of ['unavailable', 'denied', 'throws']) {
+  test('Manual copy remains available for clipboard failure mode ' + failure, async () => {
+    const d = dashboard();
+    if (failure === 'unavailable') delete d.navigator.clipboard;
+    if (failure === 'denied') {
+      d.navigator.clipboard.writeText = async () => { throw new Error('NotAllowedError'); };
+      d.document.execCommand = () => false;
+    }
+    if (failure === 'throws') {
+      d.navigator.clipboard.writeText = () => { throw new Error('Blocked'); };
+      d.document.execCommand = () => { throw new Error('Unsupported'); };
+    }
+    d.elements.get('jsonBtn').listeners.click();
+    const field = d.elements.get('exportFilename');
+    const button = d.elements.get('exportCopyBtn');
+    const status = d.elements.get('exportCopyStatus');
+    await button.listeners.click();
+    assert.ok(field.focused);
+    assert.equal(field.selected, [...d.downloads.keys()][0]);
+    assert.doesNotMatch(button.textContent, /Copied/);
+    assert.match(status.textContent, /Ctrl\+C.*⌘C.*touch and hold/);
+    assert.equal(button.disabled, false);
+    d.dispatchKeydown('Escape');
+    d.elements.get('csvBtn').listeners.click();
+    assert.equal(status.textContent, '');
+  });
+}
+
+test('A delayed clipboard rejection cannot select a subsequent export', async () => {
+  const d = dashboard();
+  let rejectWrite;
+  d.navigator.clipboard.writeText = () => new Promise((resolve, reject) => { rejectWrite = reject; });
+  d.elements.get('csvBtn').listeners.click();
+  const button = d.elements.get('exportCopyBtn');
+  const pending = button.listeners.click();
+  d.dispatchKeydown('Escape');
+  d.elements.get('jsonBtn').listeners.click();
+  rejectWrite(new Error('Denied'));
+  await pending;
+  assert.equal(button.disabled, false);
+  assert.equal(d.elements.get('exportCopyStatus').textContent, '');
+  assert.equal(d.elements.get('exportFilename').selected, undefined);
 });
 
 test('The acknowledgement dialog is dismissed by the OK button and by Escape', () => {
