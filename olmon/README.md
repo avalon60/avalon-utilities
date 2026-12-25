@@ -6,6 +6,8 @@ models, inference throughput, prompt-evaluation (prefill) rates, estimated
 context utilisation and system resources. It never sends inference requests,
 loads or unloads models, or changes Ollama configuration.
 
+*From the workshops of Avalon's Software Emporium.*
+
 Author: Clive Bostock
 
 ## Contents
