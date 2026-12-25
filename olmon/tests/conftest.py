@@ -9,15 +9,9 @@ from __future__ import annotations
 import os
 import sys
 
-# Make the ``olmon`` package importable even when it has not been installed,
-# and always resolve to the real package (not the ``olmon.py`` launcher that
-# sits alongside the ``src`` tree).
+# Make the ``olmon`` package importable even when it has not been installed.
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SRC = os.path.join(_REPO_ROOT, 'src')
-# Force the source package ahead of the repo root (which holds the ``olmon.py``
-# launcher of the same name). The editable install may already list ``src`` on
-# the path, so simply re-ordering it to the front is what guarantees the real
-# package wins over the launcher when tests are run from the repo root.
 while _SRC in sys.path:
     sys.path.remove(_SRC)
 sys.path.insert(0, _SRC)

@@ -110,11 +110,6 @@ python -m pip install ".[web]"
 python -m pip install -e ".[web,dev]"
 ```
 
-The repository also retains the independent standalone `olmon.py` terminal monitor.
-It contains its own telemetry and rendering logic, including a detailed legend;
-it is not a launcher for the package. Use `python -m olmon` from an installed
-package or the `olmon` console command for packaged terminal and web modes.
-
 ## Quick start
 
 ```bash
@@ -565,7 +560,6 @@ and quality model.
 
 ```text
 olmon/
-├── olmon.py                 # Independent standalone terminal monitor
 ├── pyproject.toml           # Packaging, extras, entry point
 ├── src/olmon/
 │   ├── __init__.py          # __version__
