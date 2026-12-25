@@ -10,6 +10,16 @@ loads or unloads models, or changes Ollama configuration.
 
 Author: Clive Bostock
 
+## Screenshots
+
+### Terminal dashboard
+
+![OLMON terminal dashboard (expanded view)](https://raw.githubusercontent.com/avalon60/avalon-utilities/main/olmon/docs/images/olmon-tui-expanded.png)
+
+### Web dashboard
+
+![OLMON web dashboard (detailed view)](https://raw.githubusercontent.com/avalon60/avalon-utilities/main/olmon/docs/images/olmon-web-detailed.png)
+
 ## Contents
 
 - [Features](#features)
