@@ -4,6 +4,12 @@ OLMON is the sole maintained tool in this repository. It is a read-only Linux
 monitor for Ollama with terminal and browser dashboards. Both dashboards use
 the same telemetry core.
 
+## Managed Tool Catalogue
+
+| Tool | Directory | Purpose | Runtime | Entry point | Validation |
+| --- | --- | --- | --- | --- | --- |
+| OlMon | `olmon/` | Monitor Ollama in a terminal or browser | Python on Linux | `olmon/src/olmon/cli.py` | `python -m pytest` and `node --test tests/test_dashboard.cjs` |
+
 ## Repository layout
 
 | Path | Purpose |

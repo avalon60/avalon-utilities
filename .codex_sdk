@@ -1,9 +1,9 @@
 schema_version=2
 template_id=app-engineering/multi-tool-workspace
-template_version=1.8.16
-template_payload_hash=5e809a2333660fa71a75306088a53da66814c21828947cab3d7472ffdc3955d8
+template_version=1.9.0
+template_payload_hash=461a809c1251701520d99feaa4087560de9f8b305e6ba9378b5020ea957ab28f
 sdk_source=avalon-ai-plugins
-sdk_source_ref=master
-sdk_source_commit=0012de99d5f685e16f369f8caeac4e83e7730631
+sdk_source_ref=develop
+sdk_source_commit=33ac5651e29e392ac51e76532a0b2008808e7011
 created_at=2026-12-20T12:29:18Z
-deployed_at=2026-12-24T16:01:38Z
+deployed_at=2026-12-26T14:18:23Z
