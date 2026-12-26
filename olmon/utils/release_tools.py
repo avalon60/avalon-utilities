@@ -139,6 +139,12 @@ def _run(arguments: list[str], cwd: Path = ROOT) -> None:
     subprocess.run(arguments, cwd=cwd, check=True, timeout=600)
 
 
+def _release_names(version: str) -> set[str]:
+    """Use the normalised distribution name for both build artefacts."""
+    return {f"infer_insights-{version}-py3-none-any.whl",
+            f"infer_insights-{version}.tar.gz"}
+
+
 def build_release(version: str) -> Path:
     """Build into a fresh directory and retain a release integrity manifest.
 
@@ -159,9 +165,7 @@ def build_release(version: str) -> Path:
         _run([sys.executable, "-m", "build", "--sdist", "--wheel",
               "--outdir", str(output)])
         files = sorted(output.iterdir())
-        expected = {f"olmon-{version}-py3-none-any.whl",
-                    f"olmon-{version}.tar.gz"}
-        if {p.name for p in files} != expected:
+        if {p.name for p in files} != _release_names(version):
             raise ValueError("Build did not produce the exact expected release pair")
         if _source_digest() != source_digest:
             raise ValueError("Sources changed during build; rebuild before publishing")
@@ -192,7 +196,7 @@ def release_files(version: str) -> list[Path]:
     _require_version(version)
     directory = ROOT / "dist/releases" / version
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    names = {f"olmon-{version}-py3-none-any.whl", f"olmon-{version}.tar.gz"}
+    names = _release_names(version)
     if (manifest.get("version") != version
             or manifest.get("source_sha256") != _source_digest()
             or set(manifest.get("files", {})) != names
@@ -346,7 +350,7 @@ def test_wheel(version: str, wheel: Path) -> None:
     if not sys.platform.startswith("linux"):
         raise ValueError("Terminal wheel smoke testing currently requires Linux")
     wheel = wheel.resolve(strict=True)
-    if wheel.name != f"olmon-{version}-py3-none-any.whl":
+    if wheel.name not in _release_names(version) or wheel.suffix != ".whl":
         raise ValueError("Wheel filename does not match current release")
     with zipfile.ZipFile(wheel) as archive:
         for asset in ("index.html", "js/dashboard.js", "css/dashboard.css",
@@ -358,10 +362,12 @@ def test_wheel(version: str, wheel: Path) -> None:
         python = directory / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         _run([str(python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)], directory)
         _run([str(python), "-I", "-c",
-              "import olmon, importlib.util; "
+              "import olmon, importlib.util, importlib.metadata; "
+              f"assert importlib.metadata.version('infer-insights') == {version!r}; "
               f"assert olmon.__version__ == {version!r}; "
               "assert importlib.util.find_spec('fastapi') is None"], directory)
         _run([str(python), "-I", "-m", "olmon", "--help"], directory)
+        _run([str(python.with_name("olmon")), "--help"], directory)
 
 
 def build_parser() -> argparse.ArgumentParser:

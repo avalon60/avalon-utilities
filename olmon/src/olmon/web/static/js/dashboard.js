@@ -391,6 +391,7 @@
       const { startValue, endValue } = chart.getOption().dataZoom[0];
       if (startValue === timeWindow.start && endValue === timeWindow.end) return;
       timeWindow = { start: startValue, end: endValue };
+      syncLocfButton(sortedSamples().slice(-MAX_RENDER_POINTS));
       state.live = false;
       syncLiveBtn();
       // Update peers only. setOption does not emit a datazoom action.
@@ -446,6 +447,21 @@
     }
   }
 
+  function syncLocfButton(samples) {
+    const button = document.getElementById('locfBtn');
+    let held = 0;
+    for (const sample of samples) {
+      if (sample.wall_ms < timeWindow.start || sample.wall_ms > timeWindow.end) continue;
+      if (sample.generation_quality === 'carried_forward') held++;
+      if (sample.prefill_quality === 'carried_forward') held++;
+    }
+    const count = held ? `${held} ${state.locf ? 'shown' : 'hidden'}` : '0 held';
+    const label = `LOCF ${state.locf ? 'On' : 'Off'} · ${count}`;
+    button.textContent = label;
+    button.setAttribute('aria-pressed', String(state.locf));
+    button.setAttribute('aria-description', label);
+  }
+
   function updateCharts(resetWindow = false, redrawSeries = true) {
     if (!navigator) return;
     const samples = sortedSamples();
@@ -471,6 +487,7 @@
     timeWindow = next;
 
     const rendered = samples.slice(-MAX_RENDER_POINTS);
+    syncLocfButton(rendered);
     for (const [key, chart] of Object.entries(charts)) {
       const options = { ...timeOptions };
       if (redrawSeries) {
@@ -788,7 +805,7 @@
     const locfBtn = document.getElementById('locfBtn');
     locfBtn.setAttribute('aria-pressed', String(state.locf));
     locfBtn.addEventListener('click', function () {
-      state.locf = !state.locf; locfBtn.setAttribute('aria-pressed', String(state.locf));
+      state.locf = !state.locf;
       savePrefs(); updateCharts();
     });
     const legendBtn = document.getElementById('legendBtn');

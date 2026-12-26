@@ -19,7 +19,7 @@ From the OLMON directory:
 python utils/release_tools.py --version
 ./utils/package.sh 0.2.1
 ./utils/publish.sh 0.2.1 testpypi --dry-run
-./utils/test_wheel_install.sh 0.2.1 dist/releases/0.2.1/olmon-0.2.1-py3-none-any.whl
+./utils/test_wheel_install.sh 0.2.1 dist/releases/0.2.1/infer_insights-0.2.1-py3-none-any.whl
 # Explicit upload commands, only when ready to publish:
 ./utils/publish.sh 0.2.1 testpypi
 ./utils/publish.sh 0.2.1 pypi

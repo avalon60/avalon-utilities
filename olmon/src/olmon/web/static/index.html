@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>OLMON — Ollama Monitor</title>
+  <title>OlMon — Ollama Monitor</title>
   <link rel="stylesheet" href="css/dashboard.css?v=7">
 </head>
 <!-- Codex-assisted generated/modified.
      Codex SDK reviewability guardrails followed. -->
 <body id="dashboard">
   <header class="topbar">
-    <div class="brand">OLMON <small>Ollama monitor</small></div>
+    <div class="brand">OlMon <small>Ollama monitor</small></div>
     <div class="status">
       <span id="online" class="pill">connecting…</span>
       <span id="activity" class="pill">—</span>
@@ -28,7 +28,8 @@
       </div>
       <button id="liveBtn" aria-pressed="true" title="Return to the live view">Live</button>
       <button id="pauseBtn" title="Pause live scrolling without stopping telemetry">Pause</button>
-      <button id="locfBtn" aria-pressed="true" title="Show or hide carried-forward (LOCF) throughput samples">LOCF</button>
+      <button id="locfBtn" aria-label="LOCF" aria-pressed="true"
+        title="Show or hide held generation and prefill readings in the selected time range">LOCF On</button>
       <button id="legendBtn" aria-pressed="true" title="Show or hide the chart legend">Legend</button>
       <button id="ctxBtn" title="Toggle adaptive / fixed context scale" aria-pressed="false">Adaptive</button>
       <button id="csvBtn" title="Export the selected history range as CSV">CSV</button>
@@ -142,6 +143,6 @@
   </div>
 
   <script src="vendor/echarts.min.js"></script>
-  <script src="js/dashboard.js?v=10"></script>
+  <script src="js/dashboard.js?v=11"></script>
 </body>
 </html>

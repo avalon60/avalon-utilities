@@ -64,7 +64,7 @@ class Dashboard:
 
     def header(self, hostname: str, clock: str, rhs: str) -> None:
         """Render the title and aligned refresh information."""
-        left = f' OLMON  /  {hostname} '
+        left = f' OlMon  /  {hostname} '
         if len(left) + len(clock) + 2 <= self.width:
             self.text(left + clock.rjust(self.width - len(left) - 1) + ' ', 'title')
         else:

@@ -252,7 +252,7 @@ class TelemetryEngine:
                 req.setdefault('cached_prefix', position)
             self._set_context(req, position, now)
         sample = re.search(r'n_gen\s*=\s*(\d+)\s*,\s*tg\s*=\s*([\d.]+)\s*t/s\s*,\s*tg_3s\s*=\s*([\d.]+)', message)
-        if sample and req['state'] != 'complete':
+        if sample and 'rate_end' not in req:
             if ('decode_start' not in req and not req.get('context_reset')
                     and 'prompt_tokens' in req):
                 # Decode confirms prompt completion; rounded progress cannot.
@@ -326,7 +326,9 @@ class TelemetryEngine:
         final = re.search(r'(?<!prompt )eval time\s*=.*?/\s*(\d+)\s*tokens\s*\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)', message)
         if final and not req.get('reused'):
             req['summary_tokens'], req['average'] = int(final.group(1)), float(final.group(2))
+            req['rate_end'] = now
         if 'stop processing' in message or 'slot      release' in message:
+            req.setdefault('rate_end', now)
             req['state'] = 'complete'
         for oldkey, old in list(self.requests.items()):
             if old['state'] == 'complete' and now - old['updated'] > 300:
@@ -429,7 +431,10 @@ class TelemetryEngine:
         since, self.chart_since = self.chart_since, now
         if not available or not journal_ok:
             return None, None, False, False
-        active = [r for r in self.requests.values() if r['state'] != 'complete']
+        # A final timing ends rate eligibility even if release is delayed.
+        # Keep the slot lifecycle separate for context attribution.
+        active = [r for r in self.requests.values()
+                  if 'rate_end' not in r]
         idle = not loaded or (bool(self.requests) and not active)
 
         def phase(state: str, value: str, stamp: str) -> tuple[Optional[float], bool]:
@@ -442,7 +447,7 @@ class TelemetryEngine:
             if any(not isinstance(r.get(value), (int, float)) or
                    now - r.get(stamp, -math.inf) >= min(self.stale_after, max(_FRESH_WINDOW, self.interval * 3)) for r in requests):
                 return None, False
-            return sum(r[value] for r in requests), any(r[stamp] < since for r in requests)
+            return sum(r[value] for r in requests), any(r[stamp] <= since for r in requests)
 
         decode, decode_held = phase('generating', 'current', 'last')
         prefill, prefill_held = phase('prompt', 'prefill_live', 'prefill_last')
@@ -455,14 +460,25 @@ class TelemetryEngine:
                               str(record.get('MESSAGE', '')))
                 for record in self.evidence.values()):
             prefill = None
+        if any(r['state'] == 'generating' for r in active):
+            return decode, prefill, decode_held, prefill_held
+
+        # Only a rolling reading in (previous poll, this poll] is fresh.
         completed_observations = [r for r in self.requests.values()
-                                  if r['state'] == 'complete'
-                                  and since <= r.get('last', -math.inf) <= now
+                                  if 'rate_end' in r
+                                  and since < r.get('last', -math.inf) <= now
                                   and isinstance(r.get('current'), (int, float))]
-        if completed_observations and not any(r['state'] == 'generating' for r in active):
+        if completed_observations:
             latest = max(completed_observations, key=lambda request: request['last'])
             decode = latest['current']
             decode_held = False
+        elif decode == 0 and any(
+                'last' not in request
+                and request.get('summary_tokens') != 0
+                and since < request.get('rate_end', -math.inf) <= now
+                for request in self.requests.values()):
+            # Neither release nor an average establishes a rolling rate.
+            decode = None
         return decode, prefill, decode_held, prefill_held
 
     def reconstruct_prefill(self) -> None:
@@ -685,6 +701,7 @@ class TelemetryEngine:
                 req_key, req, now, self.peak, self.prefill_peak,
                 key is not None, attribution))
 
+        interval_start = self.chart_since
         decode, prefill, decode_held, prefill_held = self.chart_rates(
             now, available, bool(models), self.journal.status == 'following')
         sample = ThroughputSample(
@@ -694,7 +711,9 @@ class TelemetryEngine:
             wall_ms=int(time.time() * 1000))
         self.history.append(sample)
         self._cycle_appended = sample
-        self.sample_boundaries[now] = (available, bool(models), self.journal.status == 'following', key, self.context_model_since)
+        self.sample_boundaries[now] = (
+            available, bool(models), self.journal.status == 'following',
+            key, self.context_model_since, interval_start)
         # Re-evaluate retained points after late evidence without using future
         # counters or request state at an earlier point in time.
         if self._history_evidence_revision != self._evidence_revision:
@@ -704,7 +723,6 @@ class TelemetryEngine:
             self.requests.clear()
             self.invocation = ''
             self.prefill_windows.clear()
-            previous_timestamp = self.history.items()[0].timestamp
             for historical in self.history.items():
                 if historical.timestamp == now:
                     continue
@@ -714,10 +732,10 @@ class TelemetryEngine:
                 while upcoming is not None and self._monotonic_stamp(upcoming) <= historical.timestamp:
                     self._apply_event(upcoming)
                     upcoming = next(ordered, None)
-                self.chart_since = previous_timestamp
-                previous_timestamp = historical.timestamp
                 bounds = self.sample_boundaries.get(historical.timestamp)
                 if bounds is not None:
+                    # The preceding point may already have left the buffer.
+                    self.chart_since = bounds[5]
                     historical.context = None
                     historical.context_quality = Quality.UNKNOWN
                     context, held, _ = self._select_context(

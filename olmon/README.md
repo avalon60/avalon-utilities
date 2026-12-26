@@ -54,6 +54,12 @@ Author: Clive Bostock
   its journal.
 - Optional NVIDIA `nvidia-smi` or AMD DRM/sysfs GPU statistics.
 
+The distribution is called `infer-insights`. Use `olmon` for the command and
+`import olmon` in Python. When upgrading in an existing virtual environment,
+remove the previous distribution first with `python -m pip uninstall avalon-olmon`
+or `python -m pip uninstall olmon`, depending on which you installed.
+Both distributions provide the same command and Python files.
+
 Install the package and its optional web dependencies:
 
 ```bash
@@ -81,7 +87,7 @@ filename if using a different version):
 
 ```bash
 python3 -m venv ~/olmon-venv
-~/olmon-venv/bin/python -m pip install "./olmon-0.3.5-py3-none-any.whl[web]"
+~/olmon-venv/bin/python -m pip install "./infer_insights-0.3.7-py3-none-any.whl[web]"
 ~/olmon-venv/bin/olmon --web --host 127.0.0.1:11434
 ```
 
@@ -593,7 +599,7 @@ OLMON ships as a standard source distribution and wheel:
 
 ```bash
 pip install build
-python -m build                 # produces dist/olmon-0.3.5.tar.gz and .whl
+python -m build                 # produces dist/infer_insights-0.3.7.tar.gz and .whl
 ```
 
 The `olmon` console script is provided via the `[project.scripts]` entry point.

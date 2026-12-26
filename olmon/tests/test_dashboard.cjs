@@ -138,7 +138,9 @@ test('LOCF hides throughput only, corrections replace history and unknown stays 
   const held = {wall_ms, generation: 12, generation_quality: 'carried_forward',
     prefill: null, prefill_quality: 'unknown', context: 8, context_quality: 'carried_forward'};
   send(d.sockets[0], {type: 'init', snapshot: snapshot(), history: [held]});
+  assert.equal(d.elements.get('locfBtn').textContent, 'LOCF On · 1 shown');
   d.elements.get('locfBtn').listeners.click();
+  assert.equal(d.elements.get('locfBtn').textContent, 'LOCF Off · 1 hidden');
   assert.equal(latestSeries(d.charts[0])[1].data[0].value[1], null);
   assert.equal(latestSeries(d.charts[2])[1].data[0].value[1], 8);
   assert.equal(latestSeries(d.charts[2])[1].data[0].symbol, 'circle',
@@ -148,6 +150,9 @@ test('LOCF hides throughput only, corrections replace history and unknown stays 
   send(d.sockets[0], {type: 'tick', snapshot: snapshot(), corrections: [corrected]});
   assert.equal(latestSeries(d.charts[1])[2].data.length, 1);
   assert.equal(latestSeries(d.charts[1])[2].data[0].value[1], 25);
+  send(d.sockets[0], {type: 'tick', snapshot: snapshot(),
+    corrections: [{...corrected, generation_quality: 'observed'}]});
+  assert.equal(d.elements.get('locfBtn').textContent, 'LOCF Off · 0 held');
   send(d.sockets[0], {type: 'tick', snapshot: snapshot(),
     appended: {...held, wall_ms: wall_ms + 1, generation: 0, generation_quality: 'zero',
       prefill: 120, prefill_quality: 'observed', context: 9, context_quality: 'observed'}});

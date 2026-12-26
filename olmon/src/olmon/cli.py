@@ -212,14 +212,9 @@ def _run_terminal(config: TelemetryConfig) -> int:
         keys.enter()
         if interactive:
             sys.stdout.write('\x1b[?1049h\x1b[?25l')
-        iteration = 0
-        while not stop:
-            iteration += 1
-            dimensions = shutil.get_terminal_size((88, 24))
-            colour = (interactive and 'NO_COLOR' not in os.environ
-                      and os.environ.get('TERM') != 'dumb')
-            unicode = interactive and 'utf' in (sys.stdout.encoding or '').lower()
-            snapshot = engine.snapshot(iteration)
+
+        def draw() -> None:
+            """Redraw display preferences from the current sample."""
             lines = render(
                 snapshot,
                 width=max(1, dimensions.columns - 1) if interactive else 88,
@@ -231,6 +226,16 @@ def _run_terminal(config: TelemetryConfig) -> int:
             else:
                 sys.stdout.write('\n'.join(lines) + '\n\n')
             sys.stdout.flush()
+
+        iteration = 0
+        while not stop:
+            iteration += 1
+            dimensions = shutil.get_terminal_size((88, 24))
+            colour = (interactive and 'NO_COLOR' not in os.environ
+                      and os.environ.get('TERM') != 'dumb')
+            unicode = interactive and 'utf' in (sys.stdout.encoding or '').lower()
+            snapshot = engine.snapshot(iteration)
+            draw()
             if config.iterations and iteration >= config.iterations:
                 break
             deadline = time.monotonic() + config.interval
@@ -242,12 +247,13 @@ def _run_terminal(config: TelemetryConfig) -> int:
                         stop = True
                     elif key == KEY_RESET:
                         engine.reset()
+                        break
                     elif key == KEY_LOCf:
                         locf = not locf
-                        break
+                        draw()
                     elif key == KEY_LEGEND:
                         show_legend = not show_legend
-                        break
+                        draw()
                 else:
                     time.sleep(wait)
     except KeyboardInterrupt:

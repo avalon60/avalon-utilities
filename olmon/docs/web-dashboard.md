@@ -38,7 +38,7 @@ intend to expose the dashboard, and prefer a trusted network.
 | `Side by side` | Switch between stacked charts and a responsive three-column layout. |
 | `Compact / Detailed` | Change chart height and how much of the statistics panels is shown. Both modes support either chart layout. |
 | `Shared time range` | Drag the handles to zoom or drag the selection to pan all three charts. With the navigator focused, use Left and Right to pan and `+` or `-` to zoom. |
-| `LOCF` | Show or hide carried-forward throughput samples. |
+| `LOCF` | Show or hide held generation and prefill readings. The button counts these readings in the selected time range. With `0 held`, switching the control changes only its status. |
 | `Legend` | Show or hide the chart legend. |
 | `Adaptive` | Toggle the adaptive versus fixed context scale. |
 | `CSV` | Export the selected history range as CSV. |

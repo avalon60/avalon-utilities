@@ -180,8 +180,6 @@ class Monitor:
         self.prefill_windows: list[tuple[float, float, float]] = []
         self.history_times: collections.deque[float] = collections.deque(maxlen=60)
         self.reconstructed: set[float] = set()
-        self.history_barriers: set[float] = set()
-        self.prefill_hold_seed: Optional[tuple[float, float]] = None
         self.history: collections.deque[tuple[Optional[float], Optional[float], bool, Optional[float], bool, bool]] = collections.deque(maxlen=60)
         self.context_model: Optional[tuple[Any, ...]] = None
         self.last_context: Optional[tuple[int, int]] = None
@@ -211,8 +209,6 @@ class Monitor:
         self.history_times.clear()
         self.prefill_windows.clear()
         self.reconstructed.clear()
-        self.history_barriers.clear()
-        self.prefill_hold_seed = None
         self.context_model = None
         self.last_context = None
         self.context_model_since = 0.0
@@ -345,7 +341,7 @@ class Monitor:
                 req.setdefault('cached_prefix', position)
             self._set_context(req, position, now)
         sample = re.search(r'n_gen\s*=\s*(\d+)\s*,\s*tg\s*=\s*([\d.]+)\s*t/s\s*,\s*tg_3s\s*=\s*([\d.]+)', message)
-        if sample and req['state'] != 'complete':
+        if sample and 'rate_end' not in req:
             if ('decode_start' not in req and not req.get('context_reset')
                     and 'prompt_tokens' in req):
                 # Decode confirms prompt completion; rounded progress cannot.
@@ -419,7 +415,9 @@ class Monitor:
         final = re.search(r'(?<!prompt )eval time\s*=.*?/\s*(\d+)\s*tokens\s*\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)', message)
         if final and not req.get('reused'):
             req['summary_tokens'], req['average'] = int(final.group(1)), float(final.group(2))
+            req['rate_end'] = now
         if 'stop processing' in message or 'slot      release' in message:
+            req.setdefault('rate_end', now)
             req['state'] = 'complete'
         for oldkey, old in list(self.requests.items()):
             if old['state'] == 'complete' and now - old['updated'] > 300:
@@ -522,7 +520,10 @@ class Monitor:
         since, self.chart_since = self.chart_since, now
         if not available or not journal_ok:
             return None, None, False, False
-        active = [r for r in self.requests.values() if r['state'] != 'complete']
+        # A final timing ends rate eligibility even if release is delayed.
+        # Keep the slot lifecycle separate for context attribution.
+        active = [r for r in self.requests.values()
+                  if 'rate_end' not in r]
         idle = not loaded or (bool(self.requests) and not active)
 
         def phase(state: str, value: str, stamp: str) -> tuple[Optional[float], bool]:
@@ -535,7 +536,7 @@ class Monitor:
             if any(not isinstance(r.get(value), (int, float)) or
                    now - r.get(stamp, -math.inf) >= min(self.stale_after, max(15, self.interval * 3)) for r in requests):
                 return None, False
-            return sum(r[value] for r in requests), any(r[stamp] < since for r in requests)
+            return sum(r[value] for r in requests), any(r[stamp] <= since for r in requests)
 
         decode, decode_held = phase('generating', 'current', 'last')
         prefill, prefill_held = phase('prompt', 'prefill_live', 'prefill_last')
@@ -548,14 +549,25 @@ class Monitor:
                               str(record.get('MESSAGE', '')))
                 for record in self.evidence.values()):
             prefill = None
+        if any(r['state'] == 'generating' for r in active):
+            return decode, prefill, decode_held, prefill_held
+
+        # Only a rolling reading in (previous poll, this poll] is fresh.
         completed_observations = [r for r in self.requests.values()
-                                  if r['state'] == 'complete'
-                                  and since <= r.get('last', -math.inf) <= now
+                                  if 'rate_end' in r
+                                  and since < r.get('last', -math.inf) <= now
                                   and isinstance(r.get('current'), (int, float))]
-        if completed_observations and not any(r['state'] == 'generating' for r in active):
+        if completed_observations:
             latest = max(completed_observations, key=lambda request: request['last'])
             decode = latest['current']
             decode_held = False
+        elif decode == 0 and any(
+                'last' not in request
+                and request.get('summary_tokens') != 0
+                and since < request.get('rate_end', -math.inf) <= now
+                for request in self.requests.values()):
+            # Neither release nor an average establishes a rolling rate.
+            decode = None
         return decode, prefill, decode_held, prefill_held
 
     def reconstruct_prefill(self) -> None:
@@ -582,26 +594,6 @@ class Monitor:
             newest = sorted(self.evidence.items(), key=lambda item: self._monotonic_stamp(item[1]))[-20000:]
             self.evidence = dict(newest)
 
-    def carry_reconstructed_prefill(self) -> None:
-        """Extend reconstructed averages across unknown samples until a boundary.
-
-        Retain the source timestamp for finite hold limits. Held samples remain
-        distinguishable from observations and can be hidden by the LOCF toggle.
-        """
-        last = self.prefill_hold_seed
-        for i, stamp in enumerate(self.history_times):
-            decode, context, stale, prefill, dh, ph = self.history[i]
-            if stamp in self.history_barriers or prefill == 0:
-                last = None
-            elif prefill is not None and not ph:
-                last = (stamp, prefill)
-            elif prefill is None and last is not None:
-                if stamp - last[0] < self.stale_after:
-                    self.history[i] = (decode, context, stale, last[1], dh, True)
-            # Save the seed at the oldest retained sample for the next eviction.
-            if i == 0 and len(self.history) == self.history.maxlen:
-                self.prefill_hold_seed = last
-        self.history_barriers.intersection_update(self.history_times)
 
     def _select_context(
             self, key: Optional[tuple[Any, ...]], boundary: float,
@@ -728,7 +720,7 @@ class Dashboard:
 
     def header(self, hostname: str, clock: str, rhs: str) -> None:
         """Render the title and aligned refresh information."""
-        left = f' OLMON  /  {hostname} '
+        left = f' OlMon  /  {hostname} '
         if len(left) + len(clock) + 2 <= self.width:
             self.text(left + clock.rjust(self.width - len(left) - 1) + ' ', 'title')
         else:
@@ -961,6 +953,14 @@ def render(m: Monitor, journal: Journal, base: str, iteration: int, interval: fl
            width: int = 88, height: Optional[int] = None,
            colour: bool = False, unicode: bool = False) -> list[str]:
     """Collect a snapshot and compose the dashboard lines."""
+    panel, resources = collect(m, journal, base, iteration, interval, width, colour, unicode)
+    return draw(m, panel, resources, height)
+
+
+def collect(m: Monitor, journal: Journal, base: str, iteration: int,
+            interval: float, width: int, colour: bool, unicode: bool
+            ) -> tuple[Dashboard, list[tuple[str, Optional[float], str]]]:
+    """Collect once per refresh and retain the statistics above the charts."""
     m.interval = interval
     while True:
         try:
@@ -1105,14 +1105,19 @@ def render(m: Monitor, journal: Journal, base: str, iteration: int, interval: fl
     decode, prefill, decode_held, prefill_held = m.chart_rates(now, available, bool(models), journal.status == 'following')
     m.history.append((decode, context_percent, context_stale, prefill, decode_held, prefill_held))
     m.history_times.append(now)
-    if not available or journal.status != 'following':
-        m.history_barriers.add(now)
     m.reconstruct_prefill()
-    m.carry_reconstructed_prefill()
-    d.history_charts(m.history, interval, m.locf, m.stale_after,
+    return d, m.resources()
+
+
+def draw(m: Monitor, panel: Dashboard,
+         resources: list[tuple[str, Optional[float], str]],
+         height: Optional[int]) -> list[str]:
+    """Redraw history and controls without collecting another sample."""
+    d = Dashboard(panel.width, panel.colour, panel.unicode)
+    d.lines.extend(panel.lines)
+    d.history_charts(m.history, m.interval, m.locf, m.stale_after,
                      [stamp in m.reconstructed for stamp in m.history_times],
                      show_legend=m.show_legend)
-    resources = m.resources()
     shared = any(label.startswith('AMD') for label, _, _ in resources)
     warning = 'AMD memory may share RAM; do not add totals' if shared else ''
     d.section('SYSTEM RESOURCES', warning)
@@ -1283,6 +1288,16 @@ def main() -> int:
             tty.setcbreak(sys.stdin.fileno())
         if interactive:
             sys.stdout.write('\x1b[?1049h\x1b[?25l')
+
+        def refresh_display() -> None:
+            """Display the latest readings using the selected chart settings."""
+            lines = draw(monitor, panel, resources, height)
+            if interactive:
+                sys.stdout.write('\x1b[H' + '\n'.join('\x1b[2K' + line for line in lines) + '\x1b[J')
+            else:
+                sys.stdout.write('\n'.join(lines) + '\n\n')
+            sys.stdout.flush()
+
         iteration = 0
         while not stop:
             iteration += 1
@@ -1290,15 +1305,12 @@ def main() -> int:
             colour = interactive and 'NO_COLOR' not in os.environ and os.environ.get('TERM') != 'dumb'
             encoding = sys.stdout.encoding or ''
             unicode = interactive and 'utf' in encoding.lower()
-            lines = render(monitor, journal, base, iteration, args.interval,
-                           width=max(1, dimensions.columns - 1) if interactive else 88,
-                           height=dimensions.lines if interactive else None,
-                           colour=colour, unicode=unicode)
-            if interactive:
-                sys.stdout.write('\x1b[H' + '\n'.join('\x1b[2K' + line for line in lines) + '\x1b[J')
-            else:
-                sys.stdout.write('\n'.join(lines) + '\n\n')
-            sys.stdout.flush()
+            height = dimensions.lines if interactive else None
+            panel, resources = collect(
+                monitor, journal, base, iteration, args.interval,
+                max(1, dimensions.columns - 1) if interactive else 88,
+                colour, unicode)
+            refresh_display()
             if args.iterations and iteration >= args.iterations:
                 break
             deadline = time.monotonic() + args.interval
@@ -1310,12 +1322,13 @@ def main() -> int:
                         stop = True
                     elif key == 'r':
                         monitor.reset()
+                        break
                     elif key == 'l':
                         monitor.locf = not monitor.locf
-                        break
+                        refresh_display()
                     elif key == 'h':
                         monitor.show_legend = not monitor.show_legend
-                        break
+                        refresh_display()
                 elif not input_tty:
                     time.sleep(wait)
     except KeyboardInterrupt:

@@ -35,7 +35,7 @@ def test_render_returns_plain_lines():
     lines = render(_snapshot(), width=88, colour=False, unicode=False)
     assert lines
     assert all(isinstance(line, str) and line for line in lines)
-    assert any('OLMON' in line for line in lines)
+    assert any('OlMon' in line for line in lines)
 
 
 def test_render_has_no_ansi_when_colour_disabled():
