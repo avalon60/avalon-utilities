@@ -10,6 +10,16 @@ loads or unloads models, or changes Ollama configuration.
 
 Author: Clive Bostock
 
+## Screenshots
+
+### Terminal dashboard
+
+![OLMON terminal dashboard (expanded view)](https://raw.githubusercontent.com/avalon60/avalon-utilities/main/olmon/docs/images/olmon-tui-expanded.png)
+
+### Web dashboard
+
+![OLMON web dashboard (detailed view)](https://raw.githubusercontent.com/avalon60/avalon-utilities/main/olmon/docs/images/olmon-web-detailed.png)
+
 ## Contents
 
 - [Features](#features)
@@ -54,51 +64,63 @@ Author: Clive Bostock
   its journal.
 - Optional NVIDIA `nvidia-smi` or AMD DRM/sysfs GPU statistics.
 
-The distribution is called `infer-insights`. Use `olmon` for the command and
-`import olmon` in Python. When upgrading in an existing virtual environment,
-remove the previous distribution first with `python -m pip uninstall avalon-olmon`
+The distribution name is **`infer-insights`**. The command and Python module
+are both `olmon`. The [`olmon` distribution on PyPI](https://pypi.org/project/olmon/)
+belongs to a different Ollama monitor. Use a dedicated virtual environment
+to avoid conflicts. If upgrading an existing OlMon environment, remove the
+previous distribution first with `python -m pip uninstall avalon-olmon`
 or `python -m pip uninstall olmon`, depending on which you installed.
-Both distributions provide the same command and Python files.
-
-Install the package and its optional web dependencies:
-
-```bash
-# Terminal only (standard library, no third-party dependencies)
-pip install .
-
-# Terminal + web dashboard
-pip install ".[web]"
-
-# Development (adds pytest and httpx)
-pip install ".[dev]"
-```
-
-Or install editable for local development:
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[web,dev]"
-```
-
-To install a built wheel on a Linux host such as Zen, copy the wheel to that
-host and run the following from the directory containing it (replace the
-filename if using a different version):
 
 ```bash
 python3 -m venv ~/olmon-venv
-~/olmon-venv/bin/python -m pip install "./infer_insights-0.3.7-py3-none-any.whl[web]"
-~/olmon-venv/bin/olmon --web --host 127.0.0.1:11434
+source ~/olmon-venv/bin/activate
 ```
 
-Omit `[web]` for terminal-only installation. The web extra requires its
-dependencies to be available to pip. Run OLMON on the Ollama host and ensure
-the account can read the Ollama journal for inference telemetry.
+In a new shell, run `source ~/olmon-venv/bin/activate` before using `olmon`.
 
-The repository also retains the independent standalone `olmon.py` terminal monitor.
-It contains its own telemetry and rendering logic, including a detailed legend;
-it is not a launcher for the package. Use `python -m olmon` from an installed
-package or the `olmon` console command for packaged terminal and web modes.
+### Install from PyPI
+
+Once `infer-insights` is published, choose one of these commands:
+
+```bash
+# Terminal dashboard only (Python standard library)
+python -m pip install infer-insights
+
+# Terminal and web dashboards
+python -m pip install "infer-insights[web]"
+```
+
+The `[web]` extra adds FastAPI and Uvicorn. You can add web support later
+by running the second command in the same environment.
+
+### Install from a local wheel
+
+For a build of `infer-insights`, run one of these commands from the directory
+containing the wheel. Substitute the filename for your version.
+
+```bash
+# Terminal only
+python -m pip install ./infer_insights-0.3.7-py3-none-any.whl
+
+# Terminal and web dashboards
+python -m pip install "./infer_insights-0.3.7-py3-none-any.whl[web]"
+```
+
+### Install from source
+
+From the `olmon/` directory containing `pyproject.toml`, run one of these
+commands in an activated virtual environment:
+
+```bash
+# Terminal only
+python -m pip install .
+
+# Terminal and web dashboards
+python -m pip install ".[web]"
+
+# Editable development installation with both dashboards and test tools
+python -m pip install -e ".[web,dev]"
+```
 
 ## Quick start
 
@@ -417,8 +439,8 @@ It binds to `127.0.0.1` by default. Open `http://127.0.0.1:8765` in a browser.
   charts adjusts all three together. **Live** returns to the latest view.
 - CSV and JSON export of samples in the visible time window.
 
-The web stack is optional: `pip install ".[web]"`. Do not expose the dashboard
-to untrusted networks. See [docs/web-dashboard.md](docs/web-dashboard.md) for
+Web mode requires the [`web` extra](#requirements-and-installation). Keep the
+dashboard off untrusted networks. See [docs/web-dashboard.md](docs/web-dashboard.md) for
 the endpoint reference and dashboard behaviour.
 
 ### Run OLMON as a systemd user service
@@ -429,7 +451,7 @@ service if needed, waits for the dashboard to respond, then opens it in your
 default browser. `Terminal=false` keeps the launch from opening a terminal
 window.
 
-Install the wheel with the `[web]` extra as described in
+Install OLMON with the `[web]` extra as described in
 [Requirements and installation](#requirements-and-installation). The unit
 below assumes the executable is at `~/olmon-venv/bin/olmon`. If you installed
 it elsewhere, use the full path returned by `command -v olmon`. Stop any
@@ -550,7 +572,6 @@ and quality model.
 
 ```text
 olmon/
-├── olmon.py                 # Independent standalone terminal monitor
 ├── pyproject.toml           # Packaging, extras, entry point
 ├── src/olmon/
 │   ├── __init__.py          # __version__
@@ -584,8 +605,9 @@ The test suite runs without a live Ollama service, a GPU or journal access. The
 telemetry core is exercised against stubbed API, journal and resource sources.
 
 ```bash
-pip install ".[dev,web]"
-python -m pytest          # from the repository root
+# From the olmon/ directory in the source checkout
+python -m pip install ".[dev,web]"
+python -m pytest
 ```
 
 Coverage spans the telemetry engine (quality classification, prefill
@@ -604,8 +626,7 @@ python -m build                 # produces dist/infer_insights-0.3.7.tar.gz and 
 
 The `olmon` console script is provided via the `[project.scripts]` entry point.
 The web dashboard's static assets (including the bundled ECharts) are included
-as package data. Publication to PyPI is intentionally out of scope for the
-current work.
+as package data.
 
 ## Security
 
@@ -623,8 +644,7 @@ current work.
 - History is transient and is not persisted across restarts.
 - `--host` changes only the API endpoint; journal, CPU, RAM and GPU readings are
   still local. Run OLMON on the Ollama host for consistent telemetry.
-- Multi-host aggregation, SQLite persistence and PyPI publication are out of
-  scope.
+- Multi-host aggregation and SQLite persistence are out of scope.
 
 ## Troubleshooting
 
@@ -637,7 +657,7 @@ current work.
 | Dimmed blue context bars or `~` prefix | The last estimate is retained or the latest sample is unknown; no current estimate is available. |
 | Possible stall | Check last generation age and toggle LOCF off; inspect runner logs before concluding that inference is stalled. |
 | Missing GPU metrics | Check `nvidia-smi` or AMD sysfs support and permissions. |
-| Web mode won't start | Install the extra: `pip install ".[web]"`. |
+| Web mode won't start | Install the [`web` extra](#requirements-and-installation) in the same environment as `olmon`. |
 
 Useful read-only diagnostics:
 

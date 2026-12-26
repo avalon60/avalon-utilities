@@ -25,6 +25,8 @@ from urllib.parse import urlsplit
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+DISTRIBUTION = "infer-insights"
+ARTEFACT_PREFIX = DISTRIBUTION.replace("-", "_")
 SEMVER = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 
 
@@ -139,10 +141,12 @@ def _run(arguments: list[str], cwd: Path = ROOT) -> None:
     subprocess.run(arguments, cwd=cwd, check=True, timeout=600)
 
 
+def _wheel_name(version: str) -> str:
+    return f"{ARTEFACT_PREFIX}-{version}-py3-none-any.whl"
+
+
 def _release_names(version: str) -> set[str]:
-    """Use the normalised distribution name for both build artefacts."""
-    return {f"infer_insights-{version}-py3-none-any.whl",
-            f"infer_insights-{version}.tar.gz"}
+    return {_wheel_name(version), f"{ARTEFACT_PREFIX}-{version}.tar.gz"}
 
 
 def build_release(version: str) -> Path:
@@ -165,7 +169,8 @@ def build_release(version: str) -> Path:
         _run([sys.executable, "-m", "build", "--sdist", "--wheel",
               "--outdir", str(output)])
         files = sorted(output.iterdir())
-        if {p.name for p in files} != _release_names(version):
+        expected = _release_names(version)
+        if {p.name for p in files} != expected:
             raise ValueError("Build did not produce the exact expected release pair")
         if _source_digest() != source_digest:
             raise ValueError("Sources changed during build; rebuild before publishing")
@@ -350,7 +355,7 @@ def test_wheel(version: str, wheel: Path) -> None:
     if not sys.platform.startswith("linux"):
         raise ValueError("Terminal wheel smoke testing currently requires Linux")
     wheel = wheel.resolve(strict=True)
-    if wheel.name not in _release_names(version) or wheel.suffix != ".whl":
+    if wheel.name != _wheel_name(version):
         raise ValueError("Wheel filename does not match current release")
     with zipfile.ZipFile(wheel) as archive:
         for asset in ("index.html", "js/dashboard.js", "css/dashboard.css",
@@ -363,7 +368,7 @@ def test_wheel(version: str, wheel: Path) -> None:
         _run([str(python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)], directory)
         _run([str(python), "-I", "-c",
               "import olmon, importlib.util, importlib.metadata; "
-              f"assert importlib.metadata.version('infer-insights') == {version!r}; "
+              f"assert importlib.metadata.version({DISTRIBUTION!r}) == {version!r}; "
               f"assert olmon.__version__ == {version!r}; "
               "assert importlib.util.find_spec('fastapi') is None"], directory)
         _run([str(python), "-I", "-m", "olmon", "--help"], directory)

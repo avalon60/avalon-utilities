@@ -17,7 +17,6 @@ the same telemetry core.
 | `olmon/pyproject.toml` | Python package metadata, dependencies and the `olmon` console entry point. |
 | `olmon/src/olmon/` | The installable package, including the shared telemetry core and terminal and web dashboards. |
 | `olmon/src/olmon/web/static/` | Bundled browser assets, including ECharts. |
-| `olmon/olmon.py` | Independent standalone terminal monitor. The wheel uses the package under `src/olmon/`. |
 | `olmon/tests/` | Python and browser dashboard regression tests. |
 | `olmon/utils/` | Packaging, version, release and launcher utilities. |
 | `olmon/docs/` | OLMON architecture and web dashboard documentation. |

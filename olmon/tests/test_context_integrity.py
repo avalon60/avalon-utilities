@@ -4,7 +4,6 @@
 # Description: Replay redacted b12734 counters through both telemetry paths.
 # Codex-assisted generated.
 # Codex SDK reviewability guardrails followed.
-import importlib.util
 import json
 from pathlib import Path
 
@@ -14,16 +13,10 @@ from olmon.core.models import Quality
 from olmon.terminal.renderer import render
 
 
-@pytest.fixture(params=['packaged', 'standalone'])
-def parser(request, offline_engine, monkeypatch):
-    """Exercise the public ingestion entry points of both independent parsers."""
-    if request.param == 'packaged':
-        return offline_engine('http://localhost', 5)
-    spec = importlib.util.spec_from_file_location(
-        'standalone_olmon', Path(__file__).parents[1] / 'olmon.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Monitor()
+@pytest.fixture
+def parser(offline_engine):
+    """The packaged telemetry engine's public ingestion entry point."""
+    return offline_engine('http://localhost', 5)
 
 
 def record(engine, stamp, message, task='2', stream='runner'):
@@ -142,37 +135,6 @@ def test_delayed_context_snapshot_terminal_and_quality(online_engine, monkeypatc
     assert 'fresh estimate' in output and 'retained estimate' in output
 
 
-def test_standalone_render_preserves_source_time_and_unknown_gaps(monkeypatch):
-    """The independent terminal corrects history without refreshing old evidence."""
-    import queue
-    from types import SimpleNamespace
-
-    spec = importlib.util.spec_from_file_location(
-        'standalone_render', Path(__file__).parents[1] / 'olmon.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    clock = [100.0]
-    monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])
-    monkeypatch.setattr(module, 'api', lambda base, path: (
-        {'models': [{'name': 'zen', 'context_length': 8192}]}
-        if path == '/api/ps' else {'version': 'test'}))
-    engine = module.Monitor()
-    monkeypatch.setattr(engine, 'resources', lambda: [])
-    journal = SimpleNamespace(events=queue.Queue(), status='following')
-    module.render(engine, journal, 'http://localhost', 1, 5)
-    clock[0] = 105
-    module.render(engine, journal, 'http://localhost', 2, 5)
-    journal.events.put(record(engine, 101, 'new prompt, n_ctx_slot = 8192 task.n_tokens = 100'))
-    journal.events.put(record(engine, 103, 'prompt processing, n_tokens = 25, progress = 0.25, t = 3 s / 8 tokens per second'))
-    clock[0] = 110
-    output = '\n'.join(module.render(engine, journal, 'http://localhost', 3, 5))
-    assert engine.history[1][1] == 25 / 8192 * 100
-    assert engine.history[-1][2] is True
-    assert 'Last used' in output and '~25' in output
-    journal.events.put(record(engine, 111, 'context reset'))
-    clock[0] = 115
-    module.render(engine, journal, 'http://localhost', 4, 5)
-    assert engine.history[-1][1] is None
 
 
 def test_shift_accounts_for_unlogged_generation_and_repeated_shifts(parser, monkeypatch):

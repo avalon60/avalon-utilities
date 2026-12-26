@@ -13,6 +13,9 @@ obtain setuptools and wheel.
 
 ## Release workflow
 
+The distribution name is `infer-insights`. Wheel and source archive filenames
+use `infer_insights`. The installed command and Python package are both `olmon`.
+
 From the OLMON directory:
 
 ```bash

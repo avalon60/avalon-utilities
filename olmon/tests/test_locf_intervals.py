@@ -1,4 +1,4 @@
-"""Check event-time throughput in the packaged and standalone monitors."""
+"""Check event-time throughput in the terminal and web dashboards."""
 # Author: clive
 # Date: 2026-12-26
 # Description: Replay rate and completion records across sampling boundaries.
@@ -6,14 +6,11 @@
 # Codex SDK reviewability guardrails followed.
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import math
-import queue
 from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -38,17 +35,7 @@ def record(engine, stamp, message, stream='runner', task=2):
     }
 
 
-@pytest.fixture
-def standalone():
-    """Load the independent terminal script without launching its CLI."""
-    path = Path(__file__).parents[1] / 'olmon.py'
-    spec = importlib.util.spec_from_file_location('standalone_olmon', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture(params=['terminal', 'web', 'standalone'])
+@pytest.fixture(params=['terminal', 'web'])
 def monitor(request, online_engine, telemetry_config, web_config, monkeypatch):
     """Start all entry points with the same monotonic clock and cadence."""
     monkeypatch.setattr(telemetry.time, 'monotonic', lambda: 100.)
@@ -57,9 +44,7 @@ def monitor(request, online_engine, telemetry_config, web_config, monkeypatch):
         from olmon.web.service import TelemetryService
 
         return TelemetryService(telemetry_config, web_config).engine
-    if request.param == 'terminal':
-        return online_engine('http://localhost', 5)
-    return request.getfixturevalue('standalone').Monitor()
+    return online_engine('http://localhost', 5)
 
 
 def poll(engine, now, *events):
@@ -232,37 +217,31 @@ def test_same_zen_trace_in_terminal_and_web(
     assert occupied == (120 if cadence == 1 else 24)
 
 
-def test_standalone_new_prompt_cannot_inherit_average(standalone, monkeypatch):
+def test_new_prompt_cannot_inherit_average(online_engine, monkeypatch):
     """A reconstructed prefill interval cannot seed the next operation."""
     now = 100.
-    monkeypatch.setattr(standalone.time, 'monotonic', lambda: now)
-    monkeypatch.setattr(standalone, 'api', lambda base, path: (
-        {'models': [{'name': 'zen', 'context_length': 8192}]}
-        if path == '/api/ps' else {'version': 'test'}))
-    engine = standalone.Monitor()
-    monkeypatch.setattr(engine, 'resources', lambda: [])
-    journal = SimpleNamespace(events=queue.Queue(), status='following')
-    standalone.render(engine, journal, 'http://localhost', 1, 5)
+    monkeypatch.setattr(telemetry.time, 'monotonic', lambda: now)
+    engine = online_engine('http://localhost', 5)
+    engine.snapshot(1)
     prompt = 'new prompt, n_ctx_slot = 8192 task.n_tokens = 100'
-    journal.events.put(record(engine, 101, prompt))
+    engine.journal._records.append(record(engine, 101, prompt))
     now = 105.
-    standalone.render(engine, journal, 'http://localhost', 2, 5)
-    timing = ('prompt eval time = 5000 ms / 50 tokens '
+    engine.snapshot(2)
+    timing = ('prompt eval time = 4000 ms / 40 tokens '
               '(100 ms per token, 10 tokens per second)')
-    journal.events.put(record(engine, 106, timing))
-    journal.events.put(record(engine, 107, STOP))
-    journal.events.put(record(engine, 108, prompt, task=3))
+    engine.journal._records.append(record(engine, 106, timing))
+    engine.journal._records.append(record(engine, 107, STOP))
+    engine.journal._records.append(record(engine, 108, prompt, task=3))
     now = 110.
-    standalone.render(engine, journal, 'http://localhost', 3, 5)
-    assert 105 in engine.reconstructed
-    assert engine.history[1][3] == 10
-    assert engine.history[2][3] is None
-    assert not engine.history[2][5]
+    engine.snapshot(3)
+    history = engine.history.items()
+    assert history[1].prefill_quality == Quality.RECONSTRUCTED
+    assert history[1].prefill == 10
+    assert history[2].prefill is None
+    assert history[2].prefill_quality == Quality.UNKNOWN
 
 
-@pytest.mark.parametrize('entry', ['packaged', 'standalone'])
-def test_display_keys_preserve_sample_and_deadline(
-        entry, standalone, online_engine, monkeypatch):
+def test_display_keys_preserve_sample_and_deadline(online_engine, monkeypatch):
     """Two LOCF presses and a legend change redraw one five-second sample."""
     clock = 100.
     keys = iter(['l', 'h', 'l'])
@@ -276,57 +255,30 @@ def test_display_keys_preserve_sample_and_deadline(
 
     monkeypatch.setattr(telemetry.time, 'monotonic', lambda: clock)
     monkeypatch.setattr(cli.sys, 'stdout', output)
-    if entry == 'packaged':
-        class Keyboard:
-            enabled = True
 
-            def enter(self):
-                pass
+    class Keyboard:
+        enabled = True
 
-            def exit(self):
-                pass
+        def enter(self):
+            pass
 
-            def read_key(self, wait):
-                return read_key(wait)
+        def exit(self):
+            pass
 
-        engine = online_engine('http://localhost', 5)
-        snapshot = engine.snapshot
+        def read_key(self, wait):
+            return read_key(wait)
 
-        def sample(number):
-            polls.append(clock)
-            return snapshot(number)
+    engine = online_engine('http://localhost', 5)
+    snapshot = engine.snapshot
 
-        monkeypatch.setattr(engine, 'snapshot', sample)
-        monkeypatch.setattr(cli, 'TelemetryEngine', lambda *a, **kw: engine)
-        monkeypatch.setattr(cli, 'KeyHandler', lambda stream: Keyboard())
-        assert cli.main(['-n', '2', '-i', '5']) == 0
-    else:
-        def api(base, path):
-            if path == '/api/ps':
-                polls.append(clock)
-                return {'models': []}
-            return {'version': 'test'}
+    def sample(number):
+        polls.append(clock)
+        return snapshot(number)
 
-        def ready(readers, writers, errors, wait):
-            nonlocal key
-            key = read_key(wait)
-            return (readers if key else [], [], [])
-
-        journal = SimpleNamespace(events=queue.Queue(), status='following',
-                                  close=lambda: None)
-        monkeypatch.setattr(standalone, 'Journal', lambda: journal)
-        monkeypatch.setattr(standalone, 'api', api)
-        monkeypatch.setattr(standalone.Monitor, 'resources', lambda self: [])
-        monkeypatch.setattr(standalone.sys, 'argv', ['olmon.py', '-n', '2', '-i', '5'])
-        monkeypatch.setattr(standalone.sys, 'stdin', SimpleNamespace(
-            isatty=lambda: True, fileno=lambda: 0))
-        monkeypatch.setattr(standalone.termios, 'tcgetattr', lambda stream: None)
-        monkeypatch.setattr(standalone.tty, 'setcbreak', lambda fd: None)
-        monkeypatch.setattr(standalone.select, 'select', ready)
-        monkeypatch.setattr(standalone.os, 'read', lambda fd, size: key.encode())
-        key = None
-        assert standalone.main() == 0
-
+    monkeypatch.setattr(engine, 'snapshot', sample)
+    monkeypatch.setattr(cli, 'TelemetryEngine', lambda *a, **kw: engine)
+    monkeypatch.setattr(cli, 'KeyHandler', lambda stream: Keyboard())
+    assert cli.main(['-n', '2', '-i', '5']) == 0
     assert polls == pytest.approx([100., 105.])
     lines = output.getvalue().splitlines()
     assert [line.split('Sample ')[-1] for line in lines if 'Sample ' in line] == [

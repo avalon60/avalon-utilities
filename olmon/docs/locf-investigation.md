@@ -1,5 +1,12 @@
 # OlMon LOCF investigation and remediation on Zen
 
+## Scope after merging the upstream changes
+
+The upstream project retired the standalone monitor in commit `66eb39d`.
+References to that script below describe the earlier investigation. The
+packaged terminal and web dashboards now provide the two supported views.
+The distribution uses `infer-insights` and the command is `olmon`.
+
 ## Follow-up for 0.3.7
 
 **Observed facts.** The running five-second web collector had 113 points
