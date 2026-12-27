@@ -22,6 +22,7 @@ long_option,short_option,value_metavar,description,overridden
 --purge-contexts,,,Remove durable context files during removal,N
 --purge-support-files,,,Remove durable support files during removal,N
 --report,,,Display a detailed comparison report,N
+--remove,,,Remove the installed user copy of a tool,N
 --set-version,,<version>,Assign a version value,N
 --sha256,,<sha256>,Require an exact SHA-256 digest,N
 --site,,<site-url>,Select a verified service base URL,N

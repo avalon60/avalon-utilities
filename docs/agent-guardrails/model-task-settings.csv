@@ -1,6 +1,6 @@
 profile,harness,role,model,reasoning,enabled
 balanced,codex,planner,gpt-6.1-sol,low,true
-balanced,codex,implementer,gpt-6.1-sol,medium,true
+balanced,codex,implementer,gpt-6.1-sol,low,true
 balanced,codex,reviewer,gpt-6.1-sol,low,false
 economy,codex,planner,gpt-6.1-terra,high,true
 economy,codex,implementer,gpt-6.1-terra,medium,true
