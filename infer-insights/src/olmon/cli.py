@@ -178,7 +178,7 @@ def _parse(args: argparse.Namespace) -> tuple[TelemetryConfig, WebConfig]:
         SystemExit: Through the parser if the arguments are invalid.
     """
     telemetry = TelemetryConfig(
-        base=url_for(args.host), interval=args.interval, stale_after=args.stale_after,
+        base=url_for(args.host, default_port=11434), interval=args.interval, stale_after=args.stale_after,
         locf=not args.no_locf, show_legend=not args.no_legend, iterations=args.iterations)
     web = WebConfig(enabled=args.web, bind=args.bind, port=args.port,
                     retention_seconds=args.history_retention, open_browser=args.open_browser)

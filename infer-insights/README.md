@@ -20,16 +20,29 @@ Author: Clive Bostock
 
 ## Screenshots
 
-GufoMon presents the same dashboards with Gufo branding and its statistics
-panel; the screenshots below show OlMon.
+### OlMon
 
-### Terminal dashboard
+#### Terminal dashboard
 
-![OLMON terminal dashboard (expanded view)](https://raw.githubusercontent.com/avalon60/avalon-utilities/main/olmon/docs/images/olmon-tui-expanded.png)
+![OlMon terminal dashboard (expanded view)](docs/images/olmon-tui-expanded.png)
 
-### Web dashboard
+#### Web dashboard
 
-![OLMON web dashboard (detailed view)](https://raw.githubusercontent.com/avalon60/avalon-utilities/main/olmon/docs/images/olmon-web-detailed.png)
+![OlMon web dashboard (detailed view)](docs/images/olmon-web-detailed.png)
+
+### GufoMon
+
+#### Terminal dashboard
+
+![GufoMon terminal dashboard with server statistics](docs/images/GufoMon-tui1.png)
+
+#### Web dashboard
+
+![GufoMon web dashboard in detailed view with side-by-side charts](docs/images/GufoMon-web1.png)
+
+![GufoMon web dashboard in compact view with stacked charts](docs/images/GufoMon-web2.png)
+
+![GufoMon web dashboard with the chart legend open](docs/images/GufoMon-web3.png)
 
 ## Contents
 
@@ -110,6 +123,15 @@ by running the second command in the same environment.
 
 ### Install from a local wheel
 
+On Linux, the setup utility creates or updates `~/Apps/infer-insights-env`
+with the web dependencies included:
+
+```bash
+./utils/setup.sh /path/to/infer_insights-0.5.1-py3-none-any.whl
+./utils/setup.sh -f /path/to/infer_insights-0.5.1-py3-none-any.whl # Force reinstall
+~/Apps/infer-insights-env/bin/olmon --web --open-browser
+```
+
 For a build of `infer-insights`, run one of these commands from the directory
 containing the wheel. Substitute the filename for your version.
 
@@ -189,9 +211,8 @@ Host discovery checks `OLLAMA_HOST`, then the local
 `/etc/systemd/system/ollama.service` and its drop-in configuration files, then
 falls back to `127.0.0.1:11434`. A missing scheme is treated as HTTP. Wildcard
 bind addresses are normalised to localhost.
-If a discovered host has no port, OLMON currently does not add port 11434.
-Use `--host 127.0.0.1:11434` when a local service configuration specifies
-only a bind address and OLMON reports the API as offline.
+When an Ollama host has no explicit port, OLMON uses port `11434`. Specify
+the port in `--host` or `OLLAMA_HOST` when Ollama listens on another port.
 
 ## Terminal dashboard reference
 
@@ -578,6 +599,19 @@ utilisation and a Gufo-specific statistics panel.
 GufoMon shares the package, virtual environment and web infrastructure with
 OlMon; the `olmon` entry point and OlMon behaviour are unchanged.
 
+### Monitoring a remote server
+
+GufoMon can collect Gufo inference telemetry from a remote server using
+`--host` or `GUFO_HOST`, provided its `/health`, `/v1/models`, `/props` and
+`/metrics` endpoints are reachable. It does not read Gufo journals. Rates
+derived from counter changes need at least two successful polls.
+
+CPU, RAM and GPU readings describe the machine running GufoMon, not the
+remote Gufo server. Run GufoMon on the Gufo host if you need that host's
+resource readings. In contrast, OlMon's inference telemetry also depends on
+the local Ollama journal, so run OlMon on the Ollama host for complete
+inference telemetry.
+
 ### Quick start
 
 ```bash
@@ -614,6 +648,10 @@ OlMon's option names with identical semantics, plus Gufo-specific defaults:
 | `--bind ADDRESS` / `--port PORT` | 127.0.0.1 / 8766 | Web server listening address and port (1–65535). Port 8766 keeps GufoMon beside OlMon's 8765. |
 | `--open-browser` | Off | Open the dashboard once the web server is ready; requires `--web`. |
 | `--history-retention SECONDS` | 86400 | Maximum retained web history in seconds. |
+
+If neither `--host` nor `GUFO_HOST` is set, GufoMon connects to
+`http://127.0.0.1:8080`. If a supplied host omits a port, GufoMon uses the
+HTTP or HTTPS scheme's default port; include `:8080` explicitly when needed.
 
 ### Telemetry and integrity
 

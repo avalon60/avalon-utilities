@@ -7,6 +7,7 @@ import math
 import pytest
 
 from olmon import config
+from olmon import cli
 
 
 def test_positive_accepts_finite_numbers():
@@ -37,6 +38,26 @@ def test_url_for_adds_scheme_and_normalises_wildcards():
     assert config.url_for('0.0.0.0:11434') == 'http://127.0.0.1:11434'
     assert config.url_for('http://example.com/') == 'http://example.com'
     assert config.url_for('https://example.com:9000') == 'https://example.com:9000'
+
+
+@pytest.mark.parametrize(('host', 'expected'), [
+    ('0.0.0.0', 'http://127.0.0.1:11434'),
+    ('localhost', 'http://localhost:11434'),
+    ('https://example.com', 'https://example.com:11434'),
+    ('[::1]', 'http://[::1]:11434'),
+    ('[::]', 'http://127.0.0.1:11434'),
+    ('example.com:9000', 'http://example.com:9000'),
+])
+def test_olmon_uses_default_port_when_host_omits_one(monkeypatch, host, expected):
+    monkeypatch.setenv('OLLAMA_HOST', host)
+    telemetry, _ = cli._parse(cli.build_parser().parse_args([]))
+    assert telemetry.base == expected
+
+
+def test_explicit_host_uses_default_port(monkeypatch):
+    monkeypatch.setenv('OLLAMA_HOST', 'ignored:1234')
+    telemetry, _ = cli._parse(cli.build_parser().parse_args(['--host', 'localhost']))
+    assert telemetry.base == 'http://localhost:11434'
 
 
 def test_address_prefers_environment(monkeypatch):

@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 
 def positive(value: str) -> float:
@@ -85,11 +86,12 @@ def address() -> str:
     return result or '127.0.0.1:11434'
 
 
-def url_for(host: str) -> str:
-    """Normalise an Ollama host to an HTTP base URL.
+def url_for(host: str, default_port: int | None = None) -> str:
+    """Normalise a host to an HTTP base URL.
 
     Args:
         host: A host, optionally with a scheme, port or trailing slash.
+        default_port: Port to use when the host has no explicit port.
 
     Returns:
         A normalised ``http(s)://`` base URL with a usable loopback host.
@@ -98,6 +100,13 @@ def url_for(host: str) -> str:
     if '://' not in host:
         host = 'http://' + host
     host = re.sub(r'^(https?://)(?:0\.0\.0\.0|\[::\])(?=[:/]|$)', r'\g<1>127.0.0.1', host)
+    if default_port is not None:
+        try:
+            parts = urlsplit(host)
+            if parts.hostname and parts.port is None:
+                host = urlunsplit(parts._replace(netloc=f'{parts.netloc}:{default_port}'))
+        except ValueError:
+            pass  # Leave malformed ports to the existing configuration validation.
     return host
 
 
