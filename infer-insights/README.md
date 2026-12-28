@@ -860,6 +860,14 @@ one before public redistribution.
 
 ## Maintenance utilities
 
+To add OlMon and GufoMon to your applications menu, run
+`python3 utils/launcher-setup.py add` from the `infer-insights`
+directory. Select **Infer-Insights Menu Configuration** to manage individual
+entries. Use `status` to detect stale commands, `add` to repair them and
+`remove` to uninstall the entries. See the
+[menu launcher guide](utils/README.md#application-menu-launchers) for individual
+dashboards, environment detection and platform requirements.
+
 See [utils/README.md](utils/README.md) for version-synchronised builds, explicit
 PyPI/TestPyPI publishing, wheel smoke tests and cross-platform dashboard URL
 shortcuts. Utilities are run from the source checkout. On Omarchy, the Linux

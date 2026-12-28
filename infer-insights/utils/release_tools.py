@@ -125,7 +125,7 @@ def _replace_text(file: Path, text: str) -> None:
 def _source_digest() -> str:
     files = [ROOT / name for name in ("pyproject.toml", "README.md", "MANIFEST.in")
              if (ROOT / name).is_file()]
-    for directory in ("src", "utils", "docs", "tests"):
+    for directory in ("src", "utils", "docs", "tests", "resources/infer-insights-icons"):
         files.extend(sorted(p for p in (ROOT / directory).rglob("*")
                             if p.is_file() and "__pycache__" not in p.parts
                             and ".pytest_cache" not in p.parts
