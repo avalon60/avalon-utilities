@@ -60,7 +60,7 @@ def test_build_and_publish_only_current_integrity_checked_pair(project, monkeypa
     """Stale sources, tampering and arbitrary repository names block upload."""
     calls = []
 
-    def run(arguments, cwd=None):
+    def run(arguments, cwd=None, env=None):
         calls.append(arguments)
         if "build" in arguments:
             output = Path(arguments[-1])
@@ -84,6 +84,30 @@ def test_build_and_publish_only_current_integrity_checked_pair(project, monkeypa
     (directory / "infer_insights-0.2.0.tar.gz").write_bytes(b"tampered")
     with pytest.raises(ValueError):
         tools.release_files("0.2.0")
+
+
+def test_publish_credentials_follow_repository_and_environment(tmp_path, monkeypatch):
+    """Named credentials are used without changing the upload endpoint."""
+    config = tmp_path / "pypirc"
+    config.write_text("[pypi]\nusername = user-one\npassword = token-one\n"
+                      "[testpypi]\nusername = user-two\npassword = token-two\n")
+    monkeypatch.setenv("TWINE_CONFIG_FILE", str(config))
+    monkeypatch.delenv("TWINE_USERNAME", raising=False)
+    monkeypatch.delenv("TWINE_PASSWORD", raising=False)
+    assert tools._twine_environment("pypi")["TWINE_PASSWORD"] == "token-one"
+    assert tools._twine_environment("testpypi")["TWINE_PASSWORD"] == "token-two"
+    monkeypatch.setenv("TWINE_PASSWORD", "environment-token")
+    assert tools._twine_environment("pypi")["TWINE_PASSWORD"] == "environment-token"
+
+
+def test_invalid_twine_configuration_does_not_reveal_contents(tmp_path, monkeypatch):
+    """Malformed credentials configuration fails without exposing its contents."""
+    config = tmp_path / "pypirc"
+    config.write_text("not-a-section = sensitive-fixture\n")
+    monkeypatch.setenv("TWINE_CONFIG_FILE", str(config))
+    with pytest.raises(ValueError, match="Could not read Twine configuration") as exc:
+        tools._twine_environment("pypi")
+    assert "sensitive-fixture" not in str(exc.value)
 
 
 def test_source_change_blocks_existing_release(project, monkeypatch):

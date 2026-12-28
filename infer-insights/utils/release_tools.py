@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import configparser
 import hashlib
 import json
 import os
@@ -137,8 +138,8 @@ def _source_digest() -> str:
     return digest.hexdigest()
 
 
-def _run(arguments: list[str], cwd: Path = ROOT) -> None:
-    subprocess.run(arguments, cwd=cwd, check=True, timeout=600)
+def _run(arguments: list[str], cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
+    subprocess.run(arguments, cwd=cwd, env=env, check=True, timeout=600)
 
 
 def _wheel_name(version: str) -> str:
@@ -214,6 +215,22 @@ def release_files(version: str) -> list[Path]:
     return files
 
 
+def _twine_environment(repository: str) -> dict[str, str]:
+    """Pass named PyPI credentials to Twine without changing its fixed URL."""
+    environment = os.environ.copy()
+    config = configparser.RawConfigParser()
+    config_path = Path(environment.get("TWINE_CONFIG_FILE", "~/.pypirc")).expanduser()
+    try:
+        config.read(config_path, encoding="utf-8")
+        for option, variable in (("username", "TWINE_USERNAME"),
+                                 ("password", "TWINE_PASSWORD")):
+            if not environment.get(variable) and config.has_option(repository, option):
+                environment[variable] = config.get(repository, option)
+    except (configparser.Error, OSError) as exc:
+        raise ValueError("Could not read Twine configuration") from exc
+    return environment
+
+
 def publish_release(version: str, repository: str, dry_run: bool) -> None:
     """Check and optionally upload one exact validated release.
 
@@ -229,7 +246,8 @@ def publish_release(version: str, repository: str, dry_run: bool) -> None:
     if not dry_run:
         _run([sys.executable, "-m", "twine", "upload",
               "--repository-url", {"pypi": "https://upload.pypi.org/legacy/",
-                                   "testpypi": "https://test.pypi.org/legacy/"}[repository]] + files)
+                                   "testpypi": "https://test.pypi.org/legacy/"}[repository]] + files,
+             env=_twine_environment(repository))
 
 
 def _launcher_bytes(platform: str, url: str) -> tuple[str, bytes]:
