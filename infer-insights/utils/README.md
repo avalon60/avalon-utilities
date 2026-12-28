@@ -42,8 +42,11 @@ and src, utils, docs and tests files (excluding bytecode and test caches). Publi
 or stale artefacts. Keep sources unchanged between build and upload. It runs
 Twine check before upload. --dry-run performs all local checks without upload.
 Repository selection uses the fixed official PyPI/TestPyPI endpoints; arbitrary
-repositories are refused. Configure authentication using Twine's supported
-credential mechanisms; do not place tokens in command arguments or the source.
+repositories are refused. The selected `pypi` or `testpypi` credentials in
+`~/.pypirc` are passed to Twine; existing `TWINE_USERNAME` and
+`TWINE_PASSWORD` environment variables take precedence. Twine can also use
+its other supported credential mechanisms. Do not place tokens in command
+arguments or the source.
 The local manifest detects accidental modification; it is not a signed
 provenance record.
 
