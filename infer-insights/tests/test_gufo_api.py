@@ -74,6 +74,26 @@ def test_get_models_contains_unreachable_and_bad_payloads(monkeypatch):
     assert gufo_api.get_models(BASE) == ([], False)
 
 
+def test_get_props_returns_dictionary(monkeypatch):
+    props = {'model': 'qwen', 'total_slots': 1,
+             'default_generation_settings': {'n_ctx': 200000}}
+    _stub(monkeypatch, {'/props': json.dumps(props)})
+    result, available = gufo_api.get_props(BASE)
+    assert result == props
+    assert available is True
+
+
+def test_get_props_contains_unreachable_and_bad_payloads(monkeypatch):
+    _stub(monkeypatch, {'/props': OSError('refused')})
+    assert gufo_api.get_props(BASE) == (None, False)
+    _stub(monkeypatch, {'/props': GufoError('bad utf-8')})
+    assert gufo_api.get_props(BASE) == (None, False)
+    _stub(monkeypatch, {'/props': 'not json'})
+    assert gufo_api.get_props(BASE) == (None, False)
+    _stub(monkeypatch, {'/props': json.dumps(['a list'])})
+    assert gufo_api.get_props(BASE) == (None, False)
+
+
 def test_get_metrics_parses_scrape(monkeypatch):
     body = 'llamacpp:tokens_predicted_total 7\ngufo_device_lost_total 0\n'
     _stub(monkeypatch, {'/metrics': body})

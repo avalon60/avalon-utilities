@@ -112,6 +112,24 @@ service configuration (pass `--context 200000` or make the service consume
 made here: it alters the monitored service, which is outside this task's
 read-only scope.
 
+### Update (2026-12-28): runtime capacity is now read from /props
+
+The survey above missed Gufo's documented status routes `GET /props` and
+`GET /slots`, which report the running server's effective per-session
+context (`default_generation_settings.n_ctx`) and session count
+(`total_slots`) directly. Live probes of both on this host confirm the
+section's conclusion: the running service was started without `--context`,
+so the effective runtime capacity is 1,048,576 per session, equal to the
+advertised value, and the 200K overrides file is still not applied.
+
+GufoMon has since been extended (effective-context-capacity work, see
+[gufomon-telemetry.md](gufomon-telemetry.md)) to poll `/props` every cycle
+and keep the two capacities distinct: token estimates and the workload
+denominator use the runtime capacity, the utilisation percentage comes
+from the server's own ratio, and an unavailable runtime capacity is
+reported as unknown rather than silently substituted by the advertised
+value.
+
 ---
 
 ## 3. Generation throughput semantics

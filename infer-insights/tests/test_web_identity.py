@@ -94,6 +94,9 @@ def test_identity_endpoint_defaults_to_olmon(app_client):
     assert body['name'] == 'OlMon'
     assert body['export_prefix'] == 'olmon-history'
     assert body['gen_basis'] == 'runner rolling rate'
+    # OlMon has no advertised/runtime distinction to label.
+    assert body['context_runtime_label'] == ''
+    assert body['context_used_basis'] == ''
 
 
 def test_identity_endpoint_returns_gufomon(app_client):
@@ -103,6 +106,12 @@ def test_identity_endpoint_returns_gufomon(app_client):
     assert body['export_prefix'] == 'gufomon-history'
     assert body['gen_basis'] == 'counter-derived rate'
     assert 'legendGen' in body['legend_notes']
+    # GufoMon labels the runtime capacity and states the utilisation basis.
+    assert body['context_runtime_label'] == 'runtime'
+    assert 'advertised' in body['context_basis']
+    assert 'runtime capacity' in body['context_basis']
+    assert 'runtime capacity' in body['context_used_basis']
+    assert 'harness' in body['context_basis']
 
 
 def test_app_title_follows_identity(monkeypatch):

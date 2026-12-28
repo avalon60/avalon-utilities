@@ -1,5 +1,7 @@
 # Author: clive
 # Date: 2026-12-27
+# Modified: 2026-12-28 - help text now describes the /props runtime
+# capacity source and the advertised-versus-runtime context display.
 # Description: Command-line interface for the GufoMon application.
 # Codex-assisted generated/modified.
 # Codex SDK reviewability guardrails followed.
@@ -7,11 +9,12 @@
 
 ``gufomon`` runs the terminal dashboard by default and the web dashboard
 with ``--web``, mirroring ``olmon``'s combined command line. Both modes
-are strictly read-only: they poll ``/health``, ``/v1/models`` and the
-Prometheus ``/metrics`` endpoint, and never start, stop, reconfigure or
-unload the Gufo service. The address is resolved from ``--host``, then the
-``GUFO_HOST`` environment variable, then ``http://127.0.0.1:8080``; run one
-monitor per Gufo instance to cover several ports.
+are strictly read-only: they poll ``/health``, ``/v1/models``, ``/props``
+and the Prometheus ``/metrics`` endpoint, and never start, stop,
+reconfigure or unload the Gufo service. The address is resolved from
+``--host``, then the ``GUFO_HOST`` environment variable, then
+``http://127.0.0.1:8080``; run one monitor per Gufo instance to cover
+several ports.
 """
 from __future__ import annotations
 
@@ -42,8 +45,12 @@ _EPILOG = textwrap.dedent("""\
     SERVED MODELS
       Gufo's /v1/models list is server configuration, not load state.
       Quantisation, size and keep-alive are not exposed and stay N/A.
-      Context shows configured capacity and the in-flight KV-cache usage
-      reported by the server, which excludes retained cache.
+      Context shows the advertised capacity (model entry) and the runtime
+      capacity the server actually runs with (/props), plus the in-flight
+      KV-cache usage reported by the server, which excludes retained cache.
+      Utilisation is measured against the runtime capacity; when that is
+      unavailable it stays unknown rather than falling back to the
+      advertised value.
 
     INFERENCE
       Poll        Status of the metrics polling cycle.

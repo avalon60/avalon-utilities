@@ -75,7 +75,9 @@ function dashboard(prefs = new Map()) {
   }
   return {elements, charts, timers, sockets, downloads, clipboardCalls, dispatchKeydown,
     navigator: sandbox.window.navigator, document: sandbox.document,
-    buildExportFilename: sandbox.window.olmon.buildExportFilename};
+    buildExportFilename: sandbox.window.olmon.buildExportFilename,
+    capacityText: sandbox.window.olmon.capacityText,
+    contextUsed: sandbox.window.olmon.contextUsed};
 }
 
 function snapshot() {
@@ -388,6 +390,49 @@ test('The acknowledgement dialog is dismissed by the OK button and by Escape', (
 
   d.dispatchKeydown('Escape'); // no-op once already dismissed
   assert.equal(d.elements.get('exportDialog').hidden, true);
+});
+
+test('Capacity display keeps advertised and runtime capacities distinct', () => {
+  const d = dashboard();
+  const gufo = {context_runtime_label: 'runtime'};
+  const model = (advertised, runtime, sessions) => ({
+    context_length: advertised, context_capacity_runtime: runtime,
+    context_sessions: sessions});
+  assert.equal(d.capacityText(model(1048576, 1048576, 1), gufo),
+    '1,048,576 advertised · 1,048,576 runtime tokens (1 session)');
+  assert.equal(d.capacityText(model(1048576, 200000, 3), gufo),
+    '1,048,576 advertised · 200,000 runtime tokens (3 sessions)');
+  // An unknown runtime capacity stays unknown; the advertised value is
+  // never presented as effective.
+  assert.equal(d.capacityText(model(1048576, null, null), gufo),
+    '1,048,576 advertised · runtime N/A');
+  // Without a runtime label (OlMon) the single advertised value shows.
+  assert.equal(d.capacityText(model(1048576, 200000, 3), {}), '1,048,576');
+  assert.equal(d.capacityText(model(null, null, null), {}), 'N/A');
+});
+
+test('Context used shows the percentage when the token estimate is unknown', () => {
+  const d = dashboard();
+  assert.match(d.contextUsed({context_used: null, context_percent: 25}),
+    /25\.00%.*tokens unknown/);
+  assert.equal(d.contextUsed({context_used: null, context_percent: null}),
+    'Unknown');
+  assert.match(d.contextUsed({context_used: 50000, context_percent: 25}),
+    /~<\/abbr>50,000 \(25\.00%\)/);
+});
+
+test('Model headline falls back to the advertised value without identity', () => {
+  const d = dashboard();
+  const snap = snapshot();
+  snap.models = [{name: 'qwen', context_length: 1048576, context_used: 50000,
+    context_percent: 25, context_quality: 'calculated',
+    context_capacity_runtime: 200000, context_sessions: 1}];
+  send(d.sockets[0], {type: 'init', snapshot: snap, history: []});
+  const headline = d.elements.get('modelHeadline').innerHTML;
+  // The sandbox never fetches an identity, so the OlMon fallback format
+  // (advertised value only) applies.
+  assert.match(headline, /Context capacity 1,048,576/);
+  assert.match(d.elements.get('models').innerHTML, /<td[^>]*>1,048,576<\/td>/);
 });
 
 test('Fresh calculated context stays solid and exports its provenance', () => {

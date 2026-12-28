@@ -1,15 +1,19 @@
 # Author: clive
 # Date: 2026-12-27
+# Modified: 2026-12-28 - poll /props for the server's effective runtime
+# context capacity and session count; utilisation percentages no longer
+# depend on the advertised capacity from /v1/models.
 # Description: Read-only telemetry engine for the Gufo inference server.
 # Codex-assisted generated/modified.
 # Codex SDK reviewability guardrails followed.
 """Gufo telemetry engine producing the same snapshots as the Ollama engine.
 
 The engine polls the read-only Gufo HTTP surface (``/health``,
-``/v1/models`` and the Prometheus ``/metrics`` scrape) each cycle and
-interprets it into the shared :class:`~olmon.core.models.Snapshot`
-structures that both dashboards consume. It never issues mutating calls, so
-it cannot start, stop, reconfigure or unload the monitored server.
+``/v1/models``, ``/props`` and the Prometheus ``/metrics`` scrape) each
+cycle and interprets it into the shared
+:class:`~olmon.core.models.Snapshot` structures that both dashboards
+consume. It never issues mutating calls, so it cannot start, stop,
+reconfigure or unload the monitored server.
 
 Telemetry-integrity rules implemented here:
 
@@ -22,6 +26,11 @@ Telemetry-integrity rules implemented here:
 * Context occupancy comes solely from ``llamacpp:kv_cache_usage_ratio``,
   which excludes retained cache, and is labelled accordingly. It is never
   carried forward or fabricated.
+* The advertised capacity from ``/v1/models`` is reported as advertised
+  only. Token estimates and the workload denominator use the server's
+  effective runtime context from ``/props`` (``n_ctx`` x ``total_slots``)
+  and stay unknown when that is unavailable; the advertised value is never
+  substituted for it.
 * Server-reported rate gauges appear only as clearly labelled statistics.
 """
 from __future__ import annotations
@@ -36,7 +45,13 @@ from collections import deque
 from typing import Any, Optional
 
 from olmon.core.formatting import duration
-from olmon.core.gufo_api import get_health, get_metrics, get_models, served_model
+from olmon.core.gufo_api import (
+    get_health,
+    get_metrics,
+    get_models,
+    get_props,
+    served_model,
+)
 from olmon.core.history import TERMINAL_VISIBLE_MAX, HistoryBuffer
 from olmon.core.models import (
     ContextScale,
@@ -160,14 +175,14 @@ class GufoTelemetryEngine:
         now = time.monotonic()
         families, metrics_ok = get_metrics(self.base)
         models, models_ok = get_models(self.base)
+        props, _ = get_props(self.base)
         healthy, _ = get_health(self.base)
-        reachable = metrics_ok or models_ok or healthy
+        reachable = metrics_ok or models_ok or healthy or props is not None
 
         model = served_model(models) if models_ok else None
-        capacity = (_as_int(model.get('context_length'))
-                    if isinstance(model, dict) else None)
-        slot_family = get(families, 'gufo_slot_generated_tokens_total') if metrics_ok else None
-        sessions = max(1, len(slot_family.samples)) if slot_family else 1
+        advertised = (_as_int(model.get('context_length'))
+                      if isinstance(model, dict) else None)
+        runtime_capacity, sessions = self._runtime_capacity(props)
 
         rates, restarted = self._advance_counters(families, now) if metrics_ok else ({}, False)
         gen_rate = rates.get(_COUNTERS[0])
@@ -197,7 +212,8 @@ class GufoTelemetryEngine:
                     self._start_values[name] = value
 
         state = self._activity(reachable, processing, deferred, gen_rate, prefill_rate)
-        context_percent, context_used = self._context(kv_ratio, capacity, sessions)
+        context_percent, context_used = self._context(
+            kv_ratio, runtime_capacity, sessions)
 
         poll_status = ('polling' if metrics_ok else
                        'poll error' if reachable else 'unreachable')
@@ -210,14 +226,17 @@ class GufoTelemetryEngine:
             refresh_interval=self.interval, sample=sample_number,
             journal_status=poll_status)
 
-        model_infos = [self._model_info(model, capacity, context_percent, context_used)] \
+        model_infos = [self._model_info(model, advertised, runtime_capacity,
+                                        sessions, context_percent,
+                                        context_used)] \
             if isinstance(model, dict) else []
         reported_prefill = scalar(families, 'llamacpp:prompt_tokens_seconds') if metrics_ok else None
         requests = [self._workload_info(metrics_ok, gen_rate,
                                         prefill_rate, rolling, gen_tokens,
                                         prompt_tokens, decode_seconds, prompt_seconds,
                                         reported_prefill, context_percent,
-                                        context_used, capacity, sessions, state)] \
+                                        context_used, runtime_capacity, sessions,
+                                        state)] \
             if reachable else []
 
         sample = self._sample(now, metrics_ok, gen_rate, prefill_rate,
@@ -343,27 +362,65 @@ class GufoTelemetryEngine:
         return 'blue'
 
     @staticmethod
-    def _context(kv_ratio: Optional[float], capacity: Optional[int],
-                 sessions: int) -> tuple[Optional[float], Optional[int]]:
+    def _runtime_capacity(props: Optional[dict]) -> tuple[Optional[int], Optional[int]]:
+        """Extract the server's effective runtime context and session count.
+
+        ``GET /props`` reflects the running server (llama-server's shape):
+        ``default_generation_settings.n_ctx`` is the effective per-session
+        context actually configured at load time, and ``total_slots`` is the
+        configured session count. Both are validated as positive integers;
+        anything missing, malformed or non-positive stays ``None`` rather
+        than falling back to any advertised or observed value.
+
+        Args:
+            props: The parsed ``/props`` body, or ``None`` when unavailable.
+
+        Returns:
+            A pair of the per-session runtime context and the session
+            count, either ``None`` when not reliably established.
+        """
+        if not isinstance(props, dict):
+            return None, None
+        settings = props.get('default_generation_settings')
+        capacity = _as_int(settings.get('n_ctx')) if isinstance(settings, dict) else None
+        if capacity is not None and capacity <= 0:
+            capacity = None
+        sessions = _as_int(props.get('total_slots'))
+        if sessions is not None and sessions <= 0:
+            sessions = None
+        return capacity, sessions
+
+    @staticmethod
+    def _context(kv_ratio: Optional[float], runtime_capacity: Optional[int],
+                 sessions: Optional[int]) -> tuple[Optional[float], Optional[int]]:
         """Compute in-flight context occupancy from the reported ratio.
 
-        The ratio measures in-flight tokens over total context capacity and
-        excludes retained cache, so the result understates true KV-cache
-        residency and is labelled as such by callers.
+        The ratio measures in-flight tokens over the server's total context
+        capacity and excludes retained cache, so the result understates true
+        KV-cache residency and is labelled as such by callers. The
+        percentage therefore needs no capacity input of its own: the server
+        already normalises by its effective runtime context. The token
+        estimate, however, multiplies the ratio by the effective per-session
+        capacity and the authoritative session count, so it stays ``None``
+        unless both are known; the advertised capacity is never substituted.
 
         Args:
             kv_ratio: The reported KV-cache usage ratio, when scraped.
-            capacity: The served model's per-session context length.
-            sessions: The session count implied by the per-slot counters.
+            runtime_capacity: The effective per-session runtime context.
+            sessions: The configured session count from ``/props``.
 
         Returns:
-            A pair of the occupancy percentage and token estimate, either
-            ``None`` when the ratio or capacity is unavailable.
+            A pair of the occupancy percentage (whenever the ratio is
+            scraped) and the token estimate (only when both runtime values
+            are known), each ``None`` when unavailable.
         """
-        if kv_ratio is None or not capacity:
+        if kv_ratio is None:
             return None, None
         percent = max(0.0, min(100.0, kv_ratio * 100.0))
-        used = min(int(kv_ratio * capacity * sessions), capacity * sessions)
+        if not runtime_capacity or not sessions:
+            return percent, None
+        total = runtime_capacity * sessions
+        used = min(int(kv_ratio * total), total)
         return percent, used
 
     def _sample(self, now: float, metrics_ok: bool, gen_rate: Optional[float],
@@ -424,18 +481,26 @@ class GufoTelemetryEngine:
             return Quality.UNKNOWN
         return Quality.ZERO if rate == 0 else Quality.OBSERVED
 
-    def _model_info(self, model: dict, capacity: Optional[int],
+    def _model_info(self, model: dict, advertised: Optional[int],
+                    runtime_capacity: Optional[int],
+                    sessions: Optional[int],
                     context_percent: Optional[float],
                     context_used: Optional[int]) -> ModelInfo:
-        """Build the served-model record from ``/v1/models`` and the scrape.
+        """Build the served-model record from ``/v1/models``, ``/props`` and the scrape.
 
         The model list is server configuration, not load state, so the
-        attribution says so. Quantisation, size and keep-alive are not
-        exposed by Gufo and stay unavailable rather than guessed.
+        attribution says so. ``context_length`` carries the advertised
+        capacity only; the effective per-session runtime capacity and the
+        session count come from ``/props`` and stay ``None`` when that
+        endpoint is unavailable or malformed. Quantisation, size and
+        keep-alive are not exposed by Gufo and stay unavailable rather than
+        guessed.
 
         Args:
             model: The raw served-model entry.
-            capacity: The configured context length, when reported.
+            advertised: The advertised context length, when reported.
+            runtime_capacity: The effective per-session runtime context.
+            sessions: The configured session count from ``/props``.
             context_percent: The in-flight context percentage, when available.
             context_used: The in-flight token estimate, when available.
 
@@ -446,12 +511,14 @@ class GufoTelemetryEngine:
             name=str(model.get('id') or 'Unknown'),
             quantization='N/A',
             size=None, size_vram=None, allocation=None,
-            context_length=capacity,
+            context_length=advertised,
             context_used=context_used,
             context_percent=context_percent,
             context_quality='calculated' if context_percent is not None else 'unknown',
             keep_alive='N/A',
-            attribution='Server configuration; not load state')
+            attribution='Server configuration; not load state',
+            context_capacity_runtime=runtime_capacity,
+            context_sessions=sessions)
 
     def _workload_info(self, metrics_ok: bool,
                        gen_rate: Optional[float], prefill_rate: Optional[float],
@@ -460,7 +527,8 @@ class GufoTelemetryEngine:
                        prompt_seconds: Optional[float],
                        reported_prefill: Optional[float],
                        context_percent: Optional[float], context_used: Optional[int],
-                       capacity: Optional[int], sessions: int,
+                       runtime_capacity: Optional[int],
+                       sessions: Optional[int],
                        state: str) -> RequestInfo:
         """Build the aggregate workload row Gufo's metrics allow.
 
@@ -479,8 +547,8 @@ class GufoTelemetryEngine:
             reported_prefill: The server-reported prompt rate gauge, when scraped.
             context_percent: The in-flight context percentage, when available.
             context_used: The in-flight token estimate, when available.
-            capacity: The configured context length, when reported.
-            sessions: The session count implied by the per-slot counters.
+            runtime_capacity: The effective per-session runtime context.
+            sessions: The configured session count from ``/props``.
             state: The classified activity state.
 
         Returns:
@@ -494,7 +562,8 @@ class GufoTelemetryEngine:
             average = gen_tokens / decode_seconds
         last_age = (None if self._last_gen_move is None else
                     duration(time.monotonic() - self._last_gen_move) + ' ago')
-        capacity_total = capacity * sessions if capacity else None
+        capacity_total = (runtime_capacity * sessions
+                          if runtime_capacity and sessions else None)
         return RequestInfo(
             runner='Aggregate', slot='', task='', state=state,
             label='live' if metrics_ok else 'stale',

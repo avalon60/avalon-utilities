@@ -17,7 +17,8 @@ GufoMon issues only read-only GET requests, each cycle:
 | Endpoint | Purpose | On failure |
 | --- | --- | --- |
 | `GET /metrics` | Prometheus text scrape (the primary telemetry source). | Rates and statistics are unavailable for the cycle; poll status becomes `poll error` if another endpoint still answers. |
-| `GET /v1/models` | Configured served model(s) and context capacity. | Model section is empty; capacity becomes unknown. |
+| `GET /v1/models` | Configured served model(s) and advertised context capacity. | Model section is empty; capacity becomes unknown. |
+| `GET /props` | Server runtime properties (llama-server's shape): the effective per-session context (`default_generation_settings.n_ctx`) and the configured session count (`total_slots`). | Runtime capacity and session count become unknown; the token estimate is suppressed while the percentage, which needs no capacity, still stands. |
 | `GET /health` | Availability cross-check. | Reachability falls back to the other endpoints. |
 
 Reachability is the union: any endpoint answering marks the server online.
@@ -69,25 +70,44 @@ completed before this poll; it does not change the idle classification.
 
 ## Context utilisation
 
+Context capacity has two distinct sources, which GufoMon keeps apart:
+
+- **Advertised capacity** — `context_length` from the `/v1/models` entry:
+  what the model entry claims, from static configuration.
+- **Runtime capacity** — `default_generation_settings.n_ctx` from `/props`:
+  the effective per-session context the server actually runs with, alongside
+  `total_slots`, the configured session count.
+
 Context occupancy comes solely from `llamacpp:kv_cache_usage_ratio`:
 
 ```text
 percent = kv_cache_usage_ratio × 100          (clamped to 0–100)
-tokens  = kv_cache_usage_ratio × context_length × sessions
-sessions = number of gufo_slot_* label sets (minimum 1)
+tokens  = kv_cache_usage_ratio × runtime_n_ctx × total_slots
 ```
 
-The ratio measures in-flight prompt and generated tokens over
-sessions × context and **excludes retained cache**, so the figure understates
-true KV-cache residency. Every view labels it accordingly.
+The ratio measures in-flight prompt and generated tokens over the server's
+total effective context and **excludes retained cache**, so the figure
+understates true KV-cache residency. Every view labels it accordingly.
+Because the server normalises the ratio by its own effective context, the
+percentage needs no capacity input and stays correct even when `/props` is
+unavailable; the token estimate needs both runtime values and is suppressed
+(unknown) otherwise. The advertised capacity is never substituted for the
+runtime capacity in any calculation, and the session count comes from
+`/props`, never from the number of visible per-slot counters.
 
 Integrity rules:
 
-- When the ratio or the capacity is unavailable, context is `unknown` —
-  a gap, never an interpolated or zero value.
+- When the ratio is unavailable, context is `unknown` — a gap, never an
+  interpolated or zero value.
+- When the runtime capacity or session count is unavailable or malformed
+  (missing, non-numeric or non-positive), the percentage still stands but
+  the token estimate is `unknown`; the advertised value is never presented
+  as effective.
 - Context is **never carried forward**, even when LOCF holds throughput.
-  `llamacpp:n_tokens_max` is a lifetime maximum of in-flight tokens and is
-  shown as a statistic, never as current occupancy.
+  History samples store the percentage only, so a later capacity change,
+  model change or server restart cannot retroactively alter historical
+  samples. `llamacpp:n_tokens_max` is a lifetime maximum of in-flight tokens
+  and is shown as a statistic, never as current occupancy.
 
 ## Workload view
 
@@ -123,8 +143,15 @@ absent statistic is omitted entirely, never shown as zero.
 
 The `/v1/models` list is server configuration, not load state. GufoMon
 labels the entry "Server configuration; not load state". Quantisation,
-size, VRAM and keep-alive are not exposed by Gufo and remain `N/A`;
-`context_length` is taken from the model entry when present.
+size, VRAM and keep-alive are not exposed by Gufo and remain `N/A`.
+`context_length` is the **advertised** capacity from the model entry; the
+**runtime** capacity and session count come from `/props` and are displayed
+alongside it (the terminal and the web table show
+`<advertised> advertised | <runtime> runtime tokens (<n> sessions)`, and an
+unavailable runtime capacity stays `N/A` rather than falling back to the
+advertised value). The serialised model record carries
+`context_capacity_runtime` and `context_sessions` next to
+`context_length`.
 
 ## Exports and serialisation
 
@@ -142,3 +169,14 @@ terminal renders. Unknown values serialise as `null`, never as zero.
   no Gufo metric reports total KV-cache residency.
 - Histogram means are cumulative since server start; GufoMon cannot
   window them without retaining raw buckets, which it does not do.
+- The `kv_cache_usage_ratio` denominator is taken from the metric's HELP
+  text ("over sessions times context"): the server's total effective
+  context. At a single session this is indistinguishable from the
+  per-session context, and Gufo exposes no metric that confirms the scaling
+  at multiple sessions.
+- Whether `/v1/models` `context_length` tracks a `--context` override has
+  not been verified against a running Gufo (verification would require
+  restarting the service, which GufoMon never does). GufoMon therefore
+  treats it as advertised configuration only, never as effective capacity.
+- Client-harness context limits are invisible to Gufo's HTTP surface and
+  are not reported.

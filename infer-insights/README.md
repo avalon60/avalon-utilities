@@ -72,7 +72,8 @@ panel; the screenshots below show OlMon.
 
 - Linux, Python 3.9 or later.
 - For OlMon, a reachable Ollama HTTP API; for GufoMon, a reachable Gufo HTTP
-  server (`/health`, `/v1/models` and the Prometheus `/metrics` scrape).
+  server (`/health`, `/v1/models`, `/props` and the Prometheus `/metrics`
+  scrape).
 - For OlMon inference telemetry, a local `ollama` systemd unit and permission
   to read its journal. GufoMon needs no journal access.
 - Optional NVIDIA `nvidia-smi` or AMD DRM/sysfs GPU statistics.
@@ -569,10 +570,10 @@ by `--host`. Use a trusted LAN and restrict access to the dashboard port.
 
 GufoMon is the second application in the `infer-insights` distribution. It
 monitors a [Gufo](https://github.com/gufo-ai) inference server through its
-read-only HTTP surface (`/health`, `/v1/models` and the Prometheus `/metrics`
-scrape) and presents the same terminal and web dashboards as OlMon: history
-charts, served-model information, throughput, context utilisation and a
-Gufo-specific statistics panel.
+read-only HTTP surface (`/health`, `/v1/models`, `/props` and the Prometheus
+`/metrics` scrape) and presents the same terminal and web dashboards as
+OlMon: history charts, served-model information, throughput, context
+utilisation and a Gufo-specific statistics panel.
 
 GufoMon shares the package, virtual environment and web infrastructure with
 OlMon; the `olmon` entry point and OlMon behaviour are unchanged.
@@ -622,11 +623,17 @@ OlMon's option names with identical semantics, plus Gufo-specific defaults:
   statistics because they are stale outside active requests.
 - **Restarts are detected.** A counter decrease discards the affected deltas
   and re-baselines; a server restart is never plotted as a negative rate.
-- **Context is labelled.** Utilisation comes solely from
-  `llamacpp:kv_cache_usage_ratio` × configured capacity. The ratio measures
-  in-flight tokens and excludes retained cache, so it understates true
-  KV-cache residency. GufoMon never carries context forward: a gap means the
-  ratio was unavailable.
+- **Context is labelled, and advertised is not effective.** The served
+  model's capacity is shown twice over: the *advertised* capacity from the
+  `/v1/models` entry and the *runtime* capacity the server actually runs
+  with (`n_ctx` and the session count from `/props`). Utilisation comes
+  solely from `llamacpp:kv_cache_usage_ratio`, which the server normalises
+  by its own effective context; token estimates use the runtime capacity,
+  never the advertised value, and stay unknown when `/props` is unavailable.
+  The ratio measures in-flight tokens and excludes retained cache, so it
+  understates true KV-cache residency. GufoMon never carries context
+  forward: a gap means the ratio was unavailable, and history stores
+  percentages only, so later capacity changes cannot rewrite samples.
 - **Missing telemetry is never zero.** Unavailable values stay `N/A` with
   unknown quality; statistics rows are omitted entirely when their source
   metric is absent.
@@ -647,7 +654,12 @@ survey behind this design.
 
 - No per-request tracking: requests are server aggregates.
 - The `/v1/models` list is server configuration, not load state;
-  quantisation, size and keep-alive are not exposed and stay `N/A`.
+  quantisation, size and keep-alive are not exposed and stay `N/A`. The
+  advertised capacity there may not reflect a runtime override; `/props` is
+  the authoritative source for what the server actually runs with, and all
+  utilisation maths uses it.
+- Client-harness context limits are invisible to Gufo's HTTP surface and
+  are not reported.
 - Prefill is measured from counter deltas; Gufo reports no prompt averages,
   so the reconstructed-average series stays empty.
 - History is transient and is not persisted across monitor restarts.
@@ -692,7 +704,7 @@ infer-insights/
 │   ├── core/                # Shared, presentation-independent telemetry
 │   │   ├── models.py        # Quality, Snapshot and typed records
 │   │   ├── ollama_api.py    # Read-only /api/ps and /api/version
-│   │   ├── gufo_api.py      # Read-only Gufo /health, /v1/models, /metrics
+│   │   ├── gufo_api.py      # Read-only Gufo /health, /v1/models, /props, /metrics
 │   │   ├── prometheus.py    # Minimal Prometheus text-format parser
 │   │   ├── journal.py       # journalctl follower (bounded queue)
 │   │   ├── resources.py     # CPU, RAM, NVIDIA, AMD readings

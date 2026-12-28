@@ -97,7 +97,8 @@ def harness(monkeypatch):
     monkeypatch.setattr(gt, 'ResourceCollector', StubResources)
 
     state = {'metrics': '', 'models': [], 'metrics_ok': True,
-             'models_ok': True, 'healthy': True, 'calls': 0}
+             'models_ok': True, 'healthy': True, 'props': None,
+             'props_ok': True, 'calls': 0}
 
     def get_metrics(base):
         state['calls'] += 1
@@ -111,12 +112,19 @@ def harness(monkeypatch):
             return [], False
         return state['models'], True
 
+    def get_props(base):
+        state['calls'] += 1
+        if not state['props_ok']:
+            return None, False
+        return state['props'], True
+
     def get_health(base):
         state['calls'] += 1
         return state['healthy'], 'ok' if state['healthy'] else ''
 
     monkeypatch.setattr(gt, 'get_metrics', get_metrics)
     monkeypatch.setattr(gt, 'get_models', get_models)
+    monkeypatch.setattr(gt, 'get_props', get_props)
     monkeypatch.setattr(gt, 'get_health', get_health)
     return SimpleNamespace(
         clock=clock, state=state,
@@ -124,6 +132,13 @@ def harness(monkeypatch):
 
 
 QWEN = [{'id': 'qwen', 'context_length': 8192}]
+QWEN_1M = [{'id': 'qwen', 'context_length': 1048576}]
+
+
+def props(n_ctx=8192, total_slots=1):
+    """Build a ``/props`` body with the given runtime context and slots."""
+    return {'total_slots': total_slots,
+            'default_generation_settings': {'n_ctx': n_ctx}}
 
 
 def test_first_cycle_rates_are_unknown_not_zero(harness):
@@ -230,6 +245,7 @@ def test_failed_poll_never_carries_context_forward(harness):
 
 def test_context_is_calculated_clamped_and_scaled_by_sessions(harness):
     harness.state['models'] = QWEN
+    harness.state['props'] = props()
     harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.5)
     engine = harness.engine()
     snap = engine.snapshot(1)
@@ -239,24 +255,179 @@ def test_context_is_calculated_clamped_and_scaled_by_sessions(harness):
     assert snap.history[-1].context_quality == Quality.CALCULATED
     assert snap.context_scale is not None
     assert snap.context_scale.latest_stale is False
-    # Sessions come from the per-slot counters; capacity scales with them.
+    # Sessions come from /props total_slots, not the per-slot counters;
+    # the runtime capacity scales with them.
     harness.clock.advance(5)
+    harness.state['props'] = props(total_slots=3)
     harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.5,
                                        slots={'slot0': 5, 'slot1': 7})
     snap = engine.snapshot(2)
-    assert snap.models[0].context_used == 8192
-    assert snap.requests[0].context_capacity == 16384
+    assert snap.models[0].context_used == 12288
+    assert snap.requests[0].context_capacity == 24576
     # Out-of-range ratios clamp without fabricating occupancy.
     harness.clock.advance(5)
+    harness.state['props'] = props()
     harness.state['metrics'] = metrics(gen=0, processing=0, kv=1.5)
     snap = engine.snapshot(3)
     assert snap.models[0].context_percent == 100.0
+    assert snap.models[0].context_used == 8192
     # Without a ratio the context stays unknown despite known capacity.
     harness.clock.advance(5)
     harness.state['metrics'] = metrics(gen=0, processing=0)
     snap = engine.snapshot(4)
     assert snap.models[0].context_percent is None
     assert snap.models[0].context_quality == 'unknown'
+
+
+def test_runtime_capacity_differs_from_advertised(harness):
+    """Token maths uses the runtime capacity, never the advertised one."""
+    harness.state['models'] = QWEN_1M
+    harness.state['props'] = props(n_ctx=200000)
+    harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.25)
+    engine = harness.engine()
+    snap = engine.snapshot(1)
+    model = snap.models[0]
+    assert model.context_length == 1048576
+    assert model.context_capacity_runtime == 200000
+    assert model.context_sessions == 1
+    assert model.context_percent == pytest.approx(25.0)
+    assert model.context_used == 50000
+    assert snap.requests[0].context_capacity == 200000
+    assert snap.requests[0].context_used == 50000
+
+
+@pytest.mark.parametrize(('runtime', 'occupied', 'percent'), [
+    (200000, 0, 0.0),
+    (200000, 50000, 25.0),
+    (200000, 100000, 50.0),
+    (200000, 150000, 75.0),
+    (200000, 180000, 90.0),
+    (200000, 200000, 100.0),
+    # A non-round capacity proves the maths uses the exact configured
+    # runtime value rather than a hard-coded 200K assumption.
+    (153600, 38400, 25.0),
+    (153600, 76800, 50.0),
+])
+def test_utilisation_acceptance_table(harness, runtime, occupied, percent):
+    harness.state['models'] = [{'id': 'qwen', 'context_length': runtime * 4}]
+    harness.state['props'] = props(n_ctx=runtime)
+    harness.state['metrics'] = metrics(gen=0, processing=0,
+                                       kv=occupied / runtime)
+    engine = harness.engine()
+    snap = engine.snapshot(1)
+    model = snap.models[0]
+    assert model.context_capacity_runtime == runtime
+    assert model.context_percent == pytest.approx(percent)
+    assert model.context_used == occupied
+    assert snap.history[-1].context == pytest.approx(percent)
+
+
+def test_runtime_capacity_unavailable_keeps_percent_and_drops_tokens(harness):
+    harness.state['models'] = QWEN_1M
+    harness.state['props_ok'] = False
+    harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.5)
+    engine = harness.engine()
+    snap = engine.snapshot(1)
+    model = snap.models[0]
+    assert model.context_length == 1048576
+    assert model.context_capacity_runtime is None
+    assert model.context_sessions is None
+    # The server normalises the ratio by its own effective context, so the
+    # percentage survives without any capacity input.
+    assert model.context_percent == pytest.approx(50.0)
+    assert model.context_quality == 'calculated'
+    # The token estimate stays unknown; the advertised value is not
+    # silently substituted for the runtime capacity.
+    assert model.context_used is None
+    assert snap.requests[0].context_used is None
+    assert snap.requests[0].context_capacity is None
+    assert snap.requests[0].context_percent == pytest.approx(50.0)
+    assert snap.history[-1].context == pytest.approx(50.0)
+
+
+@pytest.mark.parametrize(('bad_props', 'runtime', 'sessions'), [
+    ({'total_slots': 1}, None, 1),
+    ({'default_generation_settings': {'n_ctx': 0}, 'total_slots': 1}, None, 1),
+    ({'default_generation_settings': {'n_ctx': -5}, 'total_slots': 1}, None, 1),
+    ({'default_generation_settings': {'n_ctx': 'big'}, 'total_slots': 1},
+     None, 1),
+    ({'default_generation_settings': 7, 'total_slots': 1}, None, 1),
+    ({'total_slots': 0, 'default_generation_settings': {'n_ctx': 200000}},
+     200000, None),
+    ({'total_slots': 'one', 'default_generation_settings': {'n_ctx': 200000}},
+     200000, None),
+])
+def test_malformed_props_yield_unknown_runtime_values(harness, bad_props,
+                                                      runtime, sessions):
+    harness.state['models'] = QWEN
+    harness.state['props'] = bad_props
+    harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.5)
+    engine = harness.engine()
+    snap = engine.snapshot(1)
+    model = snap.models[0]
+    assert model.context_capacity_runtime == runtime
+    assert model.context_sessions == sessions
+    # A missing half of the runtime pair suppresses the token estimate;
+    # the percentage, which needs no capacity, still stands.
+    assert model.context_percent == pytest.approx(50.0)
+    assert model.context_used is None
+    assert snap.requests[0].context_capacity is None
+
+
+def test_session_count_comes_from_props_not_slot_counters(harness):
+    harness.state['models'] = QWEN
+    harness.state['props'] = props(n_ctx=8192, total_slots=4)
+    # Only one slot counter is visible; the configured count still rules.
+    harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.25,
+                                       slots={'slot0': 10})
+    engine = harness.engine()
+    snap = engine.snapshot(1)
+    assert snap.models[0].context_sessions == 4
+    assert snap.models[0].context_used == 8192
+    assert snap.requests[0].context_capacity == 32768
+
+
+def test_capacity_and_model_changes_never_rewrite_history(harness):
+    """Samples store percentages only, so a later capacity change, model
+    change or restart cannot retroactively alter historical samples."""
+    harness.state['models'] = QWEN_1M
+    harness.state['props'] = props(n_ctx=200000)
+    harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.5)
+    engine = harness.engine()
+    engine.snapshot(1)
+    assert engine.history.items()[0].context == pytest.approx(50.0)
+    # Capacity changes (e.g. a restart with a different context).
+    harness.clock.advance(5)
+    harness.state['props'] = props(n_ctx=400000)
+    harness.state['metrics'] = metrics(gen=100, processing=1, kv=0.25)
+    snap = engine.snapshot(2)
+    assert snap.history[-1].context == pytest.approx(25.0)
+    assert engine.history.items()[0].context == pytest.approx(50.0)
+    assert engine.history.items()[0].context_quality == Quality.CALCULATED
+    # A model change likewise affects only later samples.
+    harness.clock.advance(5)
+    harness.state['models'] = [{'id': 'other', 'context_length': 32768}]
+    harness.state['props'] = props(n_ctx=32768)
+    harness.state['metrics'] = metrics(gen=200, processing=1, kv=0.5)
+    snap = engine.snapshot(3)
+    assert snap.models[0].name == 'other'
+    assert snap.models[0].context_capacity_runtime == 32768
+    assert snap.history[-1].context == pytest.approx(50.0)
+    assert engine.history.items()[0].context == pytest.approx(50.0)
+    assert engine.history.items()[1].context == pytest.approx(25.0)
+
+
+def test_model_dict_carries_runtime_capacity_fields(harness):
+    harness.state['models'] = QWEN_1M
+    harness.state['props'] = props(n_ctx=200000, total_slots=2)
+    harness.state['metrics'] = metrics(gen=0, processing=0, kv=0.25)
+    engine = harness.engine()
+    entry = engine.snapshot(1).to_dict()['models'][0]
+    assert entry['context_length'] == 1048576
+    assert entry['context_capacity_runtime'] == 200000
+    assert entry['context_sessions'] == 2
+    assert entry['context_used'] == 100000
+    assert entry['context_percent'] == pytest.approx(25.0)
 
 
 def test_activity_state_classification():
@@ -293,6 +464,7 @@ def test_model_info_reports_configuration_not_load_state(harness):
 def test_unreachable_snapshot_reports_offline_with_no_workload(harness):
     harness.state['metrics_ok'] = False
     harness.state['models_ok'] = False
+    harness.state['props_ok'] = False
     harness.state['healthy'] = False
     engine = harness.engine()
     snap = engine.snapshot(1)

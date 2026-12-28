@@ -1,3 +1,9 @@
+# Author: clive
+# Date: 2026-12-28
+# Description: ModelInfo gained effective runtime context capacity and
+# authoritative session count fields, distinct from the advertised length.
+# Codex-assisted generated/modified.
+# Codex SDK reviewability guardrails followed.
 """Typed telemetry models shared by every OLMON presentation.
 
 These data classes are the single source of truth consumed by the terminal
@@ -46,7 +52,16 @@ class HostInfo:
 
 @dataclass
 class ModelInfo:
-    """A single loaded Ollama model and its context estimate."""
+    """A single loaded model and its context estimate.
+
+    ``context_length`` is the model's advertised (statically configured)
+    capacity. ``context_capacity_runtime`` is the effective per-session
+    capacity the server actually runs with, as reported by the server's
+    runtime properties; ``context_sessions`` is the authoritative session
+    count. The runtime fields stay ``None`` when the server does not
+    expose them, and nothing falls back to the advertised value: the
+    advertised capacity must never be presented as effective capacity.
+    """
 
     name: str
     quantization: str
@@ -59,6 +74,8 @@ class ModelInfo:
     context_quality: str
     keep_alive: str
     attribution: str
+    context_capacity_runtime: Optional[int] = None
+    context_sessions: Optional[int] = None
 
 
 @dataclass
@@ -186,6 +203,8 @@ class Snapshot:
             'context_used': model.context_used, 'context_percent': model.context_percent,
             'context_quality': model.context_quality, 'keep_alive': model.keep_alive,
             'attribution': model.attribution,
+            'context_capacity_runtime': model.context_capacity_runtime,
+            'context_sessions': model.context_sessions,
         }
 
     @staticmethod

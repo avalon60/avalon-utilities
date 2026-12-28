@@ -3,6 +3,9 @@
  */
 // Author: clive
 // Date: 2026-12-22
+// Modified: 2026-12-28 - model capacity display distinguishes advertised
+// from runtime capacity; context-used cell handles a percentage with an
+// unknown token estimate.
 // Description: Render live telemetry and linked history charts in the browser.
 // Codex-assisted generated/modified.
 // Codex SDK reviewability guardrails followed.
@@ -150,15 +153,40 @@
   }
 
   function contextUsed(model) {
-    return (model.context_used == null ? 'Unknown' : '<abbr title="Approximately">~</abbr>' + fmtNum(model.context_used)) +
+    if (model.context_used == null) {
+      // The server normalises the ratio by its own effective context, so a
+      // percentage stays meaningful even when the token estimate cannot be
+      // computed; the tokens themselves stay unknown.
+      return model.context_percent == null
+        ? 'Unknown'
+        : model.context_percent.toFixed(2) + '% <span class="tag">tokens unknown</span>';
+    }
+    return '<abbr title="Approximately">~</abbr>' + fmtNum(model.context_used) +
       (model.context_percent == null ? '' : ' (' + model.context_percent.toFixed(2) + '%)') +
       (model.context_quality === 'retained' ? ' <span class="tag retained">retained</span>' : '');
+  }
+
+  // Advertised and runtime capacities are distinct facts: when the identity
+  // supplies a runtime label, both are shown and an unknown runtime capacity
+  // stays N/A rather than falling back to the advertised value. Exposed as a
+  // pure helper for deterministic testing (like buildExportFilename).
+  function capacityText(model, ident) {
+    const advertised = model.context_length ? fmtNum(model.context_length) : 'N/A';
+    const label = ident && ident.context_runtime_label;
+    if (!label) return advertised;
+    if (!model.context_capacity_runtime) return advertised + ' advertised · ' + label + ' N/A';
+    let runtime = fmtNum(model.context_capacity_runtime) + ' ' + label + ' tokens';
+    if (model.context_sessions) {
+      runtime += ' (' + model.context_sessions + ' session' +
+        (model.context_sessions === 1 ? '' : 's') + ')';
+    }
+    return advertised + ' advertised · ' + runtime;
   }
 
   function renderModels() {
     const ident = state.identity || {};
     const models = (state.snapshot && state.snapshot.models) || [];
-    const capacity = m => m.context_length ? fmtNum(m.context_length) : 'N/A';
+    const capacity = m => capacityText(m, ident);
     let heading = '<h2>' + esc(ident.models_heading || 'Loaded models') + '</h2>';
     const empty = esc(ident.models_empty || 'No model loaded');
     renderHeadline('modelHeadline', models.map(m =>
@@ -179,7 +207,7 @@
       ]),
       [null, null, null, null,
        ident.context_basis || 'Advertised model context capacity.',
-       'In-flight context tokens; the percentage is against the total capacity shown (per-session capacity multiplied by the session count).']);
+       ident.context_used_basis || 'In-flight context tokens; the percentage is against the total capacity shown (per-session capacity multiplied by the session count).']);
   }
 
   // table() renders a scrollable data table. Each cell carries its column
@@ -695,9 +723,11 @@
       + '-' + pad(when.getMilliseconds(), 3)
       + '.' + format;
   }
-  // Exposed as a namespaced, pure helper for deterministic tests and programmatic use.
+  // Exposed as namespaced, pure helpers for deterministic tests and programmatic use.
   window.olmon = window.olmon || {};
   window.olmon.buildExportFilename = buildExportFilename;
+  window.olmon.capacityText = capacityText;
+  window.olmon.contextUsed = contextUsed;
   function formatRange(sec) {
     if (sec % 3600 === 0) return (sec / 3600) + 'h';
     if (sec % 60 === 0) return (sec / 60) + 'm';

@@ -10,7 +10,7 @@ from olmon.core.models import (
     HostInfo, ModelInfo, RequestInfo, ResourceReading, Snapshot,
     ThroughputSample)
 from olmon.identity import GUFOMON_IDENTITY, OLMON_IDENTITY
-from olmon.terminal.renderer import _stat_text, render
+from olmon.terminal.renderer import _capacity_text, _stat_text, render
 
 BASE = 'http://127.0.0.1:8080'
 
@@ -22,7 +22,8 @@ def _gufo_snapshot(stats=None, requests=None, models=None):
         host=host,
         models=models if models is not None else [
             ModelInfo('qwen', 'N/A', None, None, None, 1048576, 524288, 50.0,
-                      'calculated', 'N/A', 'Server configuration; not load state')],
+                      'calculated', 'N/A', 'Server configuration; not load state',
+                      1048576, 1)],
         requests=requests if requests is not None else [
             RequestInfo('Aggregate', '', '', 'Generating', 'live', 12.5, 11.0,
                         9.0, 20.0, 5000, None, 300.0, 320.0, 350.0, 900,
@@ -95,6 +96,47 @@ def test_stat_text_formats_each_kind():
     assert _stat_text(ResourceReading('r', 12.34, '', 'rate')) == 'r: 12.3 t/s'
     assert _stat_text(ResourceReading('p', None, '', 'percent')) == 'p: N/A'
     assert _stat_text(ResourceReading('x', 'text', '', 'other')) == 'x: text'
+
+
+def test_render_shows_advertised_and_runtime_capacity():
+    text = '\n'.join(render(_gufo_snapshot(), width=120, colour=False,
+                            identity=GUFOMON_IDENTITY))
+    assert '1,048,576 advertised' in text
+    assert '1,048,576 runtime tokens (1 session)' in text
+
+
+def test_render_used_percent_without_token_estimate():
+    snap = _gufo_snapshot(models=[ModelInfo(
+        'qwen', 'N/A', None, None, None, 1048576, None, 25.0,
+        'calculated', 'N/A', 'Server configuration; not load state',
+        200000, 1)])
+    text = '\n'.join(render(snap, width=120, colour=False,
+                            identity=GUFOMON_IDENTITY))
+    assert '25.00% (tokens unknown)' in text
+
+
+def test_capacity_text_formats_each_case():
+    def model(advertised, runtime, sessions):
+        return ModelInfo('qwen', 'N/A', None, None, None, advertised,
+                         None, None, 'unknown', 'N/A', '',
+                         context_capacity_runtime=runtime,
+                         context_sessions=sessions)
+
+    both = model(1048576, 1048576, 1)
+    assert _capacity_text(both, GUFOMON_IDENTITY) == \
+        '1,048,576 advertised | 1,048,576 runtime tokens (1 session)'
+    plural = model(1048576, 200000, 3)
+    assert _capacity_text(plural, GUFOMON_IDENTITY) == \
+        '1,048,576 advertised | 200,000 runtime tokens (3 sessions)'
+    unknown_runtime = model(1048576, None, None)
+    assert _capacity_text(unknown_runtime, GUFOMON_IDENTITY) == \
+        '1,048,576 advertised | runtime N/A'
+    unknown_advertised = model(None, 200000, 1)
+    assert _capacity_text(unknown_advertised, GUFOMON_IDENTITY) == \
+        'N/A advertised | 200,000 runtime tokens (1 session)'
+    # OlMon has no runtime label and keeps the single-value display.
+    assert _capacity_text(both, OLMON_IDENTITY) == '1,048,576 tokens'
+    assert _capacity_text(model(None, None, None), OLMON_IDENTITY) == 'N/A'
 
 
 def test_olmon_default_rendering_is_unchanged():

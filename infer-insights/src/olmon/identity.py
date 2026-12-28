@@ -1,5 +1,8 @@
 # Author: clive
 # Date: 2026-12-27
+# Modified: 2026-12-28 - added context_runtime_label and
+# context_used_basis; GufoMon's context notes now distinguish advertised
+# from runtime capacity and state the utilisation denominator.
 # Description: Display identity objects for the applications sharing this package.
 # Codex-assisted generated/modified.
 # Codex SDK reviewability guardrails followed.
@@ -49,9 +52,15 @@ class AppIdentity:
         rate_notes: Tooltip texts for the workload table rate columns,
             keyed by ``current``, ``rolling``, ``average`` and ``peak``.
             Missing keys fall back to engine-neutral texts in the web layer.
-        context_basis: Short note explaining the context capacity source,
+        context_basis: Short note explaining the context capacity sources,
             shown under the model section and used as the capacity column
             tooltip. Empty omits the note.
+        context_runtime_label: Label for the effective runtime capacity in
+            the model capacity display, distinguishing it from the
+            advertised capacity. Empty keeps the single-value display.
+        context_used_basis: Tooltip for the context-used column explaining
+            the percentage's denominator. Empty keeps the engine-neutral
+            bundled text.
         legend_notes: Replacement texts for dashboard legend entries, keyed
             by the target element id. Empty keeps the bundled texts.
     """
@@ -74,6 +83,8 @@ class AppIdentity:
     avg_label: str
     avg_column: str
     context_basis: str
+    context_runtime_label: str = ''
+    context_used_basis: str = ''
     rate_notes: dict = field(default_factory=dict)
     legend_notes: dict = field(default_factory=dict)
 
@@ -143,8 +154,15 @@ GUFOMON_IDENTITY = AppIdentity(
                 'averaged out, so this can read below server-reported '
                 'speeds.',
     },
-    context_basis=('Advertised per-session capacity; configured, per-slot '
-                   'and harness limits are not exposed.'),
+    context_basis=('The advertised capacity comes from the model entry; the '
+                   'runtime capacity is what the server actually runs with '
+                   '(GET /props) and is the basis of all utilisation. '
+                   'Configured, per-slot and harness limits are not exposed.'),
+    context_runtime_label='runtime',
+    context_used_basis=('In-flight context tokens; the percentage is '
+                        'measured against the server’s effective runtime '
+                        'capacity (per-session runtime context multiplied by '
+                        'the session count), never the advertised capacity.'),
     legend_notes={
         'legendGen': 'Rate measured from Gufo’s generated-token counter over '
                      'each poll interval.',

@@ -1,10 +1,16 @@
+# Author: clive
+# Date: 2026-12-28
+# Description: Added read-only /props access for the server's effective
+# runtime context capacity and session count.
+# Codex-assisted generated/modified.
+# Codex SDK reviewability guardrails followed.
 """Read-only Gufo HTTP API access.
 
 This module wraps the small number of Gufo endpoints GufoMon reads:
-``/health``, ``/v1/models`` and the Prometheus ``/metrics`` scrape. It
-uses only the standard library and never issues mutating calls, so a
-monitor can never start, stop, reconfigure or unload the monitored
-server.
+``/health``, ``/v1/models``, ``/props`` and the Prometheus ``/metrics``
+scrape. It uses only the standard library and never issues mutating
+calls, so a monitor can never start, stop, reconfigure or unload the
+monitored server.
 """
 from __future__ import annotations
 
@@ -92,6 +98,34 @@ def get_models(base: str) -> tuple[list[dict[str, Any]], bool]:
     if not isinstance(models, list):
         return [], False
     return [m for m in models if isinstance(m, dict)], True
+
+
+def get_props(base: str) -> tuple[Optional[dict[str, Any]], bool]:
+    """Return the Gufo server's live runtime properties.
+
+    ``GET /props`` is a documented Gufo status route reporting the served
+    model, build, session count and per-session context in llama-server's
+    shape. Because it reflects the running server, it is the authoritative
+    source for the effective runtime context capacity (``n_ctx``) and the
+    configured session count (``total_slots``), unlike the static model
+    entry served by ``/v1/models``.
+
+    Args:
+        base: The HTTP base URL of the Gufo service.
+
+    Returns:
+        A pair of the properties dictionary (or ``None``) and an
+        availability flag.
+    """
+    try:
+        body = http_get(base, '/props')
+    except (OSError, urllib.error.URLError, GufoError, ValueError):
+        return None, False
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None, False
+    return (data, True) if isinstance(data, dict) else (None, False)
 
 
 def get_metrics(base: str) -> tuple[dict[str, MetricFamily], bool]:

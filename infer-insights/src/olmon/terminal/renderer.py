@@ -1,3 +1,9 @@
+# Author: clive
+# Date: 2026-12-28
+# Description: Model context display distinguishes advertised from runtime
+# capacity when the identity supplies a runtime label.
+# Codex-assisted generated/modified.
+# Codex SDK reviewability guardrails followed.
 """Compose terminal dashboard output from a shared telemetry snapshot.
 
 This module performs presentation only. All monitoring and statistical
@@ -7,6 +13,7 @@ presentations remain consistent.
 from __future__ import annotations
 
 import math
+import textwrap
 from typing import Any, Optional
 
 from olmon.core.formatting import size
@@ -48,6 +55,36 @@ def _stat_text(row: ResourceReading) -> str:
     return f'{row.label}: {shown}' + (f'  {row.detail}' if row.detail else '')
 
 
+def _capacity_text(model: Any, identity) -> str:
+    """Format the model's context capacity for display.
+
+    When the identity supplies a runtime label, the advertised and runtime
+    capacities are shown distinctly and an unknown runtime capacity stays
+    ``N/A`` — the advertised value is never presented as effective. Without
+    a label (OlMon), the single advertised value is shown as before.
+
+    Args:
+        model: A :class:`ModelInfo` from the snapshot.
+        identity: The application display identity.
+
+    Returns:
+        The capacity text for the Context field.
+    """
+    advertised = f'{model.context_length:,}' if model.context_length else 'N/A'
+    if not identity.context_runtime_label:
+        return f'{model.context_length:,} tokens' if model.context_length else 'N/A'
+    label = identity.context_runtime_label
+    # The dashboard transliterates non-ASCII to '?', so the separator is
+    # plain ASCII here even though the web layer uses a middle dot.
+    if not model.context_capacity_runtime:
+        return f'{advertised} advertised | {label} N/A'
+    runtime = f'{model.context_capacity_runtime:,} {label} tokens'
+    if model.context_sessions:
+        sessions = model.context_sessions
+        runtime += f' ({sessions} session{"s" if sessions != 1 else ""})'
+    return f'{advertised} advertised | {runtime}'
+
+
 def _render_model(d: Dashboard, model: Any, identity) -> None:
     """Render one loaded model's identity and context estimate.
 
@@ -62,15 +99,22 @@ def _render_model(d: Dashboard, model: Any, identity) -> None:
         ('Loaded', size(model.size)),
         ('Allocation', model.allocation or 'N/A'),
     ])
-    capacity_text = f'{model.context_length:,} tokens' if model.context_length else 'N/A'
+    capacity_text = _capacity_text(model, identity)
     if model.context_used is not None and model.context_percent is not None:
         used_text = f'~{model.context_used:,} ({model.context_percent:.2f}%)'
+    elif model.context_percent is not None:
+        # The server normalises the ratio by its own effective context, so
+        # the percentage stays meaningful even when the token estimate
+        # cannot be computed; the tokens themselves stay unknown.
+        used_text = f'{model.context_percent:.2f}% (tokens unknown)'
     else:
         used_text = 'Unknown'
     used_label = 'Last used' if model.context_quality == 'retained' else 'Used'
     d.fields([('Context', capacity_text), (used_label, used_text), ('Keep-alive', model.keep_alive)])
     if identity.context_basis:
-        d.text(identity.context_basis, 'muted')
+        # Wrap rather than clip: the basis note can exceed one terminal row.
+        for line in textwrap.wrap(identity.context_basis, width=d.width):
+            d.text(line, 'muted')
 
 
 def _render_request(d: Dashboard, req: RequestInfo, identity) -> None:
