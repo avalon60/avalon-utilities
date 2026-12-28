@@ -1,30 +1,30 @@
 # Repository Context
 
-OLMON is the sole maintained tool in this repository. It is a read-only Linux
-monitor for Ollama with terminal and browser dashboards. Both dashboards use
-the same telemetry core.
+This repository maintains infer-insights, a collection of read-only Linux
+monitors for Ollama and Gufo with terminal and browser dashboards. The
+monitors share a telemetry core.
 
 ## Managed Tool Catalogue
 
 | Tool | Directory | Purpose | Runtime | Entry point | Validation |
 | --- | --- | --- | --- | --- | --- |
-| OlMon | `olmon/` | Monitor Ollama in a terminal or browser | Python on Linux | `olmon/src/olmon/cli.py` | `python -m pytest` and `node --test tests/test_dashboard.cjs` |
+| infer-insights | `infer-insights/` | Monitor Ollama and Gufo in a terminal or browser | Python on Linux | `infer-insights/src/olmon/cli.py` and `infer-insights/src/olmon/gufo_cli.py` | `python -m pytest` and `node --test tests/test_dashboard.cjs` |
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `olmon/pyproject.toml` | Python package metadata, dependencies and the `olmon` console entry point. |
-| `olmon/src/olmon/` | The installable package, including the shared telemetry core and terminal and web dashboards. |
-| `olmon/src/olmon/web/static/` | Bundled browser assets, including ECharts. |
-| `olmon/tests/` | Python and browser dashboard regression tests. |
-| `olmon/utils/` | Packaging, version, release and launcher utilities. |
-| `olmon/docs/` | OLMON architecture and web dashboard documentation. |
+| `infer-insights/pyproject.toml` | Python package metadata, dependencies and the `olmon` console entry point. |
+| `infer-insights/src/olmon/` | The installable package, including the shared telemetry core and terminal and web dashboards. |
+| `infer-insights/src/olmon/web/static/` | Bundled browser assets, including ECharts. |
+| `infer-insights/tests/` | Python and browser dashboard regression tests. |
+| `infer-insights/utils/` | Packaging, version, release and launcher utilities. |
+| `infer-insights/docs/` | OLMON architecture and web dashboard documentation. |
 | `docs/` | Repository guardrails and specifications. |
 
-Start with the [OLMON README](olmon/README.md) for installation, CLI usage and
+Start with the [infer-insights README](infer-insights/README.md) for installation, CLI usage and
 systemd setup. Run `python -m pytest` and
-`node --test tests/test_dashboard.cjs` from `olmon/` when those checks apply.
+`node --test tests/test_dashboard.cjs` from `infer-insights/` when those checks apply.
 Use British English in comments and documentation.
 
 ## Runtime configuration
@@ -36,8 +36,8 @@ outside source control and this context file.
 
 ## Release and generated artefacts
 
-Use the [release utilities](olmon/utils/README.md) to keep the package version
-in `pyproject.toml` and `src/olmon/__init__.py` in sync. From `olmon/`,
+Use the [release utilities](infer-insights/utils/README.md) to keep the package version
+in `pyproject.toml` and `src/olmon/__init__.py` in sync. From `infer-insights/`,
 `./utils/package.sh VERSION` builds the wheel, source distribution and
 release manifest under `dist/releases/VERSION/`. Use
 `./utils/test_wheel_install.sh VERSION WHEEL_PATH` to smoke-test the wheel.

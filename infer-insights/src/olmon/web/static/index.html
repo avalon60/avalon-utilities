@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>OlMon — Ollama Monitor</title>
+  <link rel="stylesheet" href="css/dashboard.css?v=8">
+</head>
+<!-- Codex-assisted generated/modified.
+     Codex SDK reviewability guardrails followed. -->
+<body id="dashboard">
+  <header class="topbar">
+    <div class="brand" id="brand">OlMon <small>Ollama monitor</small></div>
+    <div class="status">
+      <span id="online" class="pill">connecting…</span>
+      <span id="activity" class="pill">—</span>
+      <span id="freshness" class="pill">—</span>
+    </div>
+    <div class="ws" role="status" id="ws" title="WebSocket connection status">WS: connecting</div>
+    <nav class="controls" aria-label="Dashboard controls">
+      <div class="ranges" id="ranges" role="group" aria-label="History range">
+        <button data-range="300">5m</button>
+        <button data-range="900" class="active">15m</button>
+        <button data-range="3600">1h</button>
+        <button data-range="21600">6h</button>
+        <button data-range="86400">24h</button>
+      </div>
+      <button id="liveBtn" aria-pressed="true" title="Return to the live view">Live</button>
+      <button id="pauseBtn" title="Pause live scrolling without stopping telemetry">Pause</button>
+      <button id="locfBtn" aria-label="LOCF" aria-pressed="true"
+        title="Show or hide held generation and prefill readings in the selected time range">LOCF On</button>
+      <button id="legendBtn" aria-pressed="true" title="Show or hide the chart legend">Legend</button>
+      <button id="ctxBtn" title="Toggle adaptive / fixed context scale" aria-pressed="false">Adaptive</button>
+      <button id="csvBtn" title="Export the selected history range as CSV">CSV</button>
+      <button id="jsonBtn" title="Export the selected history range as JSON">JSON</button>
+      <button id="layoutBtn" type="button" aria-pressed="false"
+        title="Show charts side by side when space allows">Side by side</button>
+      <div class="ranges" role="group" aria-label="Display mode">
+        <button id="compactBtn" type="button" aria-pressed="true">Compact</button>
+        <button id="detailedBtn" type="button" aria-pressed="false">Detailed</button>
+      </div>
+    </nav>
+    <details id="serviceDetails" class="service-details">
+      <summary><span class="section-title">Service &amp; models</span> <span id="modelHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div class="service-body">
+        <section id="overview" aria-label="Service overview"></section>
+        <section id="models" aria-label="Loaded models"></section>
+      </div>
+    </details>
+  </header>
+
+  <p id="dashboardError" role="alert" hidden>Charts could not start. Reload the page; check that bundled assets are available. Telemetry connection status is shown above.</p>
+  <main class="grid">
+    <details id="inferencePanel" class="panel stats">
+      <summary><span class="section-title">Inference statistics</span> <span id="inferenceHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div id="inference"></div>
+    </details>
+    <details id="prefillPanel" class="panel stats">
+      <summary><span class="section-title">Prefill statistics</span> <span id="prefillHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div id="prefill"></div>
+    </details>
+    <details id="statsPanel" class="panel stats" hidden>
+      <summary><span class="section-title">Server statistics</span> <span id="statsHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div id="stats"></div>
+    </details>
+    <details id="resourcesPanel" class="panel stats">
+      <summary><span class="section-title">System resources</span> <span id="resourcesHeadline" class="headline">Waiting for telemetry</span></summary>
+      <div id="resources"></div>
+    </details>
+    <section class="panel charts" aria-label="History charts">
+      <div id="chartList" class="chart-list">
+        <details class="chart-wrap" open>
+          <summary>Generation throughput <span>t/s</span></summary>
+          <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+          <div class="chart" id="genChart" role="img" aria-label="Generation throughput history"></div>
+        </details>
+        <details class="chart-wrap" open>
+          <summary>Prefill throughput <span>t/s</span></summary>
+          <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+          <div class="chart" id="prefillChart" role="img" aria-label="Prefill throughput history"></div>
+        </details>
+        <details class="chart-wrap" open>
+          <summary>Context utilisation <span>%</span></summary>
+          <button class="expand-chart" type="button" aria-pressed="false">Expand chart</button>
+          <div class="chart" id="contextChart" role="img" aria-label="Context utilisation history"></div>
+        </details>
+      </div>
+      <div class="history-navigation">
+        <span id="historyNavigatorLabel">Shared time range</span>
+        <div id="historyNavigator" class="history-navigator" role="group" tabindex="0"
+          aria-labelledby="historyNavigatorLabel"
+          title="Drag to pan or resize. Use Left and Right to pan, and + or − to zoom."></div>
+      </div>
+    </section>
+    <aside id="chartLegend" class="panel legend" aria-label="Chart legend">
+      <h2>Chart legend</h2>
+      <h3>Generation</h3>
+      <dl>
+        <dt class="generation">Observed generation</dt><dd id="legendGen">Ollama’s rolling average of generated tokens per second.</dd>
+        <dt class="generation">Generation (LOCF)</dt><dd>Dim green bars repeat the last known generation rate.</dd>
+      </dl>
+      <h3>Prefill</h3>
+      <dl>
+        <dt class="prefill-key">Observed prefill</dt><dd>New prompt tokens processed per second while prefill is active. This excludes cached tokens.</dd>
+        <dt class="prefill-key">Prefill (LOCF)</dt><dd>Dim amber bars repeat the last known prefill rate.</dd>
+        <dt class="reconstruction">Reconstructed prefill average</dt><dd id="legendRecon">Purple bars show the average rate Ollama reported after processing the prompt, even when prefill took up only part of the interval.</dd>
+      </dl>
+      <h3>Context</h3>
+      <dl>
+        <dt class="context-key">━ Estimated context</dt><dd id="legendContext">The solid blue line shows the estimated percentage of context in use, including cached tokens. A new request can start at 0% if it clears the cache.</dd>
+        <dt class="context-key">┄ Context (LOCF)</dt><dd id="legendContextLocf">Dashed blue lines and dim dots repeat the last estimate while OLMON can link it to the active request. The LOCF button and time limit apply only to generation and prefill.</dd>
+      </dl>
+      <h3>Common</h3>
+      <dl>
+        <dt>Known zero</dt><dd id="legendZero">OLMON recorded zero. Look for a tiny bar at 0 tokens per second or a blue dot at 0%. Hover to see “confirmed zero”.</dd>
+        <dt>Gap · Unknown</dt><dd id="legendGap">OLMON took a sample but has no value to show for this chart. For example, context can be unknown between requests.</dd>
+        <dt>Empty history</dt><dd id="legendEmpty">OLMON has no samples for this period. Collection continues while the view is paused or disconnected.</dd>
+        <dt>LOCF · Last observation carried forward</dt><dd id="legendLocf">OLMON repeats a previous value. For generation and prefill, this stops when the request ends, the time limit expires or you switch LOCF off.</dd>
+      </dl>
+    </aside>
+  </main>
+
+  <footer class="foot">
+    <span id="footnote"></span>
+  </footer>
+
+  <div id="exportDialog" class="export-dialog" role="dialog" aria-modal="true" aria-labelledby="exportDialogTitle" hidden>
+    <div class="export-dialog-card">
+      <h2 id="exportDialogTitle">Telemetry export</h2>
+      <p id="exportStatus" class="export-status" role="status">Download started.</p>
+      <label class="export-label" for="exportFilename">Suggested filename</label>
+      <textarea id="exportFilename" class="export-filename" rows="1" readonly spellcheck="false"></textarea>
+      <p id="exportCopyStatus" role="status"></p>
+      <dl class="export-kv">
+        <dt>Format</dt><dd id="exportFormat">—</dd>
+        <dt>History range</dt><dd id="exportRange">—</dd>
+        <dt>Exported samples</dt><dd id="exportSamples">—</dd>
+        <dt>Exported at</dt><dd id="exportCreatedAt">—</dd>
+        <dt>Download location</dt><dd id="exportLocation">Your browser's configured download location.</dd>
+      </dl>
+      <div class="export-actions">
+        <button id="exportCopyBtn" type="button">Copy filename</button>
+        <button id="exportOkBtn" type="button" class="primary">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/echarts.min.js"></script>
+  <script src="js/dashboard.js?v=13"></script>
+</body>
+</html>
