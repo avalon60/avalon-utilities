@@ -12,6 +12,15 @@ Install build-time tools into your chosen development environment:
 An isolated build may need access to the configured Python package index to
 obtain setuptools and wheel.
 
+## Contents
+
+- [Release workflow](#release-workflow)
+- [Version increments](#version-increments)
+- [Application menu launchers](#application-menu-launchers)
+- [Dashboard shortcuts](#dashboard-shortcuts)
+- [Focused checks](#focused-checks)
+  - [Omarchy and Linux Apps menu](#omarchy-and-linux-apps-menu)
+
 ## Release workflow
 
 The distribution name is `infer-insights`. Wheel and source archive filenames
