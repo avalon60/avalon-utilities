@@ -100,11 +100,16 @@ require that wrapper.
 launcher-setup add
 launcher-setup status
 launcher-setup add gufomon-tui
+launcher-setup add olmon-tui
 launcher-setup add gufomon --host 192.168.1.3:8080
 launcher-setup add gufomon --bind 127.0.0.1 --port 8767
+launcher-setup add gufomon --site http://127.0.0.1:8766/
 launcher-setup add gufomon --hostname zen --host 192.168.1.3:8080 --port 8766
 launcher-setup add gufomon-tui --hostname zen --host 192.168.1.3:8080
+launcher-setup status gufomon
 launcher-setup status gufomon --hostname zen
+launcher-setup remove olmon
+launcher-setup remove gufomon
 launcher-setup remove gufomon --hostname zen
 launcher-setup remove gufomon-tui --hostname zen
 launcher-setup remove gufomon-tui
