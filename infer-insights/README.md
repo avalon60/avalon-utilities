@@ -656,13 +656,28 @@ survey behind this design.
 - The `/v1/models` list is server configuration, not load state;
   quantisation, size and keep-alive are not exposed and stay `N/A`. The
   advertised capacity there may not reflect a runtime override; `/props` is
-  the authoritative source for what the server actually runs with, and all
-  utilisation maths uses it.
-- Client-harness context limits are invisible to Gufo's HTTP surface and
-  are not reported.
+  the authoritative source for the runtime capacity.
 - Prefill is measured from counter deltas; Gufo reports no prompt averages,
   so the reconstructed-average series stays empty.
 - History is transient and is not persisted across monitor restarts.
+
+### Why does Qwen Code show a different context percentage?
+
+Qwen Code measures usage against its own `contextWindowSize`. GufoMon shows
+the share of Gufo's total runtime capacity occupied by active requests.
+For example, with one session of 1,048,576 tokens, 200,000 active tokens
+use **19.1%** of the server's capacity. The same token count fills **100%**
+of a 200,000-token Qwen Code window.
+
+To check the running server, open [Gufo's local `/props` endpoint](http://127.0.0.1:8080/props)
+and look for `default_generation_settings.n_ctx` (tokens per session) and
+`total_slots` (session count). Use your Gufo host and port if they differ.
+
+If you use the local helper `set-gufo-context.py`, its `list` command shows
+saved overrides. For systemd to apply them on each restart, the service's
+`ExecStart` must launch Gufo through `set-gufo-context.py run MODEL_ID`.
+A service that launches Gufo directly needs an explicit `--context` option
+to override the model's native capacity.
 
 ## Architecture
 
