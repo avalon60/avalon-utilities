@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "infer-insights"
-version = "0.5.2"
+version = "0.6.0"
 description = "Read-only monitors for local LLM servers with terminal and optional web dashboards"
 readme = "README.md"
 requires-python = ">=3.9"

@@ -67,6 +67,78 @@ Ordinary write failures trigger rollback of completed writes. The two-file
 update is not crash-atomic; inspect both versions after an interrupted operation.
 No Git state is changed and the utilities do not require a clean checkout.
 
+## Application menu launchers
+
+Run the utility as your own user from the `infer-insights` directory.
+You can also invoke it by absolute path. Installation needs no administrator
+privileges. It only creates entries in your applications menu.
+
+```bash
+python3 utils/launcher-setup.py add
+python3 utils/launcher-setup.py status
+python3 utils/launcher-setup.py add gufomon-tui
+python3 utils/launcher-setup.py remove gufomon-tui
+python3 utils/launcher-setup.py remove
+```
+
+The first four entries form the default menu. Use `add all` to include the
+optional GufoMon terminal dashboard. Select **Infer-Insights Menu Configuration**
+or run `python3 utils/launcher-setup.py configure` to manage one
+entry at a time in a terminal. Press Enter at the selection prompt to quit.
+
+| Target | Menu name | Command |
+| --- | --- | --- |
+| `olmon-tui` | OlMon (TUI) | `olmon` |
+| `olmon` | OlMon (Web) | `olmon --web --open-browser` |
+| `gufomon` | GufoMon (Web) | `gufomon --web --open-browser` |
+| `config` | Infer-Insights Menu Configuration | Launcher utility with `configure` |
+| `gufomon-tui` | GufoMon (TUI) | `gufomon` |
+
+By default web entries require the `[web]` extra. Each starts a local server and
+opens the dashboard in your browser. Closing the browser leaves the server
+running. Press Q to close a terminal dashboard.
+
+If a service already runs a dashboard on Linux, give its reachable URL
+to the installer. For example, for a service listening on loopback, run
+`python3 utils/launcher-setup.py add olmon --site http://127.0.0.1:8765/`.
+For a service bound to a specific LAN address, use that address and port.
+For a wildcard bind, use a reachable address such as loopback.
+The entry opens the running dashboard with `omarchy-launch-webapp` or
+`xdg-open`. Subsequent `add` calls keep the URL until you supply another
+one or remove the entry. `status` checks the launcher files and opener
+without contacting the service.
+
+On Linux and macOS the utility locates the checkout from the script's own
+path. It searches the active virtual environment, the previously recorded
+command directory, the checkout's `.venv/bin`, the running interpreter's
+directory and finally `PATH`. It saves absolute paths and copies icons from
+`resources/infer-insights-icons`. Keep the launcher script available for
+the configuration entry.
+
+Run `status` to check for missing files and stale commands. If you move a
+virtual environment, recreate it with the monitors installed, activate it and
+run `add` again. Repeat for any optional entries. A stale entry gives
+`status` a non-zero exit code. Repeating `add` skips current entries.
+`remove` covers all entries by default and works after an environment has
+gone. The utility checks its installation records and file contents before
+changing or deleting entries. It preserves unrelated and edited files.
+
+- **Linux Mint and Omarchy** use `$XDG_DATA_HOME/applications`. An unset,
+  empty or relative value falls back to `~/.local/share/applications`.
+  Web entries launch directly. Terminal dashboards and configuration use
+  `omarchy-launch-tui` when available, then `xdg-terminal-exec`, then the
+  desktop's `Terminal=true` support. The desktop selects the terminal emulator.
+- **macOS** uses app bundles in `~/Applications` and opens Terminal.
+  The monitors target Linux. Linux journal and `/proc` readings are
+  unavailable on macOS.
+- **Windows** uses the current user's Start Menu. Run the utility with
+  Windows Python (`py utils\launcher-setup.py add`). The monitors
+  require Unix terminal support. Install them in the default WSL
+  distribution in the checkout's Linux `.venv/bin` or on its `PATH`.
+  The installer uses Windows PowerShell to create shortcuts to `wsl.exe`.
+  Browser opening depends on the browser configured inside WSL. The
+  terminal also shows the dashboard address.
+
 ## Dashboard shortcuts
 
 Provide the dashboard URL, target platform and an existing destination directory:
