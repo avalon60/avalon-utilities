@@ -8,6 +8,8 @@
 # Codex SDK reviewability guardrails followed.
 
 import asyncio
+import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -83,8 +85,56 @@ def test_default_web_uses_existing_server_without_browser(monkeypatch):
     assert calls == [{"host": "127.0.0.1", "port": 8765, "log_level": "info"}]
 
 
-def test_browser_failure_leaves_server_usable(monkeypatch, caplog):
+def test_browser_failure_leaves_server_usable(monkeypatch):
     """Missing browser handlers report a manual URL without aborting serving."""
     monkeypatch.setattr(server.webbrowser, "open", lambda *_a, **_kw: False)
+    logger = server.logging.getLogger('uvicorn.error')
+    warning = Mock()
+    monkeypatch.setattr(logger, 'warning', warning)
     server._open_dashboard("http://127.0.0.1:8765/")
-    assert "Open the dashboard manually: http://127.0.0.1:8765/" in caplog.text
+    warning.assert_called_once_with(
+        'Could not open a browser. Open the dashboard manually: %s',
+        'http://127.0.0.1:8765/')
+
+
+@pytest.mark.parametrize('identity, endpoint, expected', [
+    ('GufoMon', 'http://zen:8080', 0),
+    ('GufoMon', 'http://atlas:8080', 1),
+    ('OlMon', 'http://zen:8080', 1),
+])
+def test_reuse_requires_matching_monitor_and_target(monkeypatch, identity, endpoint, expected):
+    """Only the requested GufoMon target can reuse an occupied port."""
+    payloads = iter([{'name': identity}, {'endpoint': endpoint}])
+    opened = []
+    class Response:
+        status = 200
+        def read(self, _limit):
+            return json.dumps(next(payloads)).encode()
+    class Connection:
+        def __init__(self, *_args, **_kwargs):
+            pass
+        def request(self, *_args, **_kwargs):
+            pass
+        def getresponse(self):
+            return Response()
+        def close(self):
+            pass
+    monkeypatch.setattr(server.http.client, 'HTTPConnection', Connection)
+    monkeypatch.setattr(server, '_open_dashboard', opened.append)
+    monkeypatch.setattr(server, '_port_conflict', lambda *_args: 1)
+    config = TelemetryConfig('http://zen:8080', 5)
+    assert server._reuse_gufo(config, WebConfig(bind='0.0.0.0', port=8766)) == expected
+    assert opened == (['http://127.0.0.1:8766/'] if expected == 0 else [])
+
+
+def test_reuse_starts_when_no_listener_exists(monkeypatch):
+    """A refused connection lets the launcher start a fresh monitor."""
+    class Connection:
+        def __init__(self, *_args, **_kwargs):
+            pass
+        def request(self, *_args, **_kwargs):
+            raise ConnectionRefusedError()
+        def close(self):
+            pass
+    monkeypatch.setattr(server.http.client, 'HTTPConnection', Connection)
+    assert server._reuse_gufo(TELEMETRY, WebConfig()) is None

@@ -6,7 +6,6 @@
 # Codex SDK reviewability guardrails followed.
 
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,13 +14,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "utils/launcher-setup.py"
-SPEC = importlib.util.spec_from_file_location("menu_launcher", SCRIPT)
-launcher = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(launcher)
+from olmon import launcher_setup as launcher
+
+SCRIPT = Path(launcher.__file__).resolve()
 
 
 @pytest.fixture
@@ -34,6 +33,13 @@ def checkout(tmp_path, monkeypatch):
         path = scripts / command
         path.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n', encoding="utf-8")
         path.chmod(0o755)
+    browser = tmp_path / "google-chrome"
+    browser.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    browser.chmod(0o755)
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: str(browser)
+                        if name == "google-chrome" and sys.platform == "linux"
+                        else real_which(name))
     monkeypatch.setattr(launcher, "ROOT", root)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
@@ -248,6 +254,133 @@ def test_service_menu(checkout, tmp_path, monkeypatch, browser):
         assert run(monkeypatch, "add", "olmon", "--site", bad) == 1
         assert line in entry.read_text()
     assert run(monkeypatch, "remove", "olmon") == 0
+
+
+@pytest.mark.parametrize("target", ["gufomon", "gufomon-tui"])
+def test_gufo_host_launcher_survives_repair(checkout, tmp_path, monkeypatch, target):
+    """A launcher starts GufoMon with its selected service after repair."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", "")
+    host = "192.168.1.3:8080"
+    assert run(monkeypatch, "add", target, "--host", host) == 0
+    assert run(monkeypatch, "status", target) == 0
+    menu, data = launcher._locations()
+    entry = menu / f"infer-insights-{target}.desktop"
+    (data / f"{target}.png").unlink()
+    assert run(monkeypatch, "add", target) == 0
+    line = next(s for s in entry.read_text().splitlines() if s.startswith("Exec="))
+    result = subprocess.run(shlex.split(line[5:]), check=True, capture_output=True,
+                            text=True, timeout=5)
+    assert result.stdout.splitlines()[-2:] == ["--host", host]
+    assert run(monkeypatch, "add", target, "--host", "http://bad/path") == 1
+    assert line in entry.read_text()
+
+
+def test_gufo_launcher_switches_between_site_and_host(checkout, tmp_path, monkeypatch):
+    """Explicitly selecting either mode replaces the previously saved mode."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    opener = tmp_path / "xdg-open"
+    opener.write_text("#!/bin/sh\n")
+    opener.chmod(0o755)
+    assert run(monkeypatch, "add", "gufomon", "--site", "http://zen:8766/") == 0
+    assert run(monkeypatch, "add", "gufomon", "--host", "zen:8080") == 0
+    assert run(monkeypatch, "status", "gufomon") == 0
+    menu, _ = launcher._locations()
+    entry = menu / "infer-insights-gufomon.desktop"
+    assert '"--host" "zen:8080"' in entry.read_text()
+    assert run(monkeypatch, "add", "gufomon", "--site", "http://zen:8766/") == 0
+    assert run(monkeypatch, "status", "gufomon") == 0
+    assert '"http://zen:8766/"' in entry.read_text()
+
+
+def test_gufo_web_launcher_retains_listener_and_opens_app_window(checkout, tmp_path, monkeypatch):
+    """The saved launcher starts the selected listener with app-mode browsing."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert run(monkeypatch, "add", "gufomon", "--host", "zen:8080",
+               "--bind", "127.0.0.1", "--port", "8767") == 0
+    assert run(monkeypatch, "status", "gufomon") == 0
+    menu, data = launcher._locations()
+    receipt = json.loads((data / "gufomon.json").read_text())
+    assert receipt["command"][1].endswith(" --app=%s &")
+    (data / "gufomon.png").unlink()
+    assert run(monkeypatch, "add", "gufomon") == 0
+    entry = menu / "infer-insights-gufomon.desktop"
+    line = next(s for s in entry.read_text().splitlines() if s.startswith("Exec="))
+    result = subprocess.run(shlex.split(line[5:]), check=True, capture_output=True,
+                            text=True, timeout=5)
+    assert result.stdout.splitlines() == [str(checkout / "gufomon"), "--web",
+        "--open-browser", "--host", "zen:8080", "--bind", "127.0.0.1",
+        "--port", "8767"]
+    assert run(monkeypatch, "add", "gufomon", "--port", "70000") == 1
+
+
+def test_launcher_browser_setting_opens_dashboard_as_app(checkout, tmp_path, monkeypatch):
+    """Python's browser opener passes the dashboard URL in app mode."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    browser = tmp_path / "google-chrome"
+    output = tmp_path / "browser-args"
+    browser.write_text('#!/bin/sh\nprintf "%s" "$1" > "$APP_TEST_OUTPUT"\n')
+    assert run(monkeypatch, "add", "gufomon") == 0
+    _, data = launcher._locations()
+    receipt = json.loads((data / "gufomon.json").read_text())
+    env = dict(os.environ, APP_TEST_OUTPUT=str(output),
+               BROWSER=receipt["command"][1].removeprefix("BROWSER="))
+    subprocess.run([sys._base_executable, "-c", "import webbrowser; assert webbrowser.open('http://127.0.0.1:8766/')"],
+                   env=env, check=True, timeout=5)
+    for _ in range(100):
+        if output.exists():
+            break
+        time.sleep(0.01)
+    assert output.read_text() == "--app=http://127.0.0.1:8766/"
+
+
+@pytest.mark.parametrize("target", ["gufomon", "gufomon-tui"])
+def test_named_gufo_entries_are_independent(checkout, tmp_path, monkeypatch, target):
+    """Each host label has its own command, title, repair and removal."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert run(monkeypatch, "add", target) == 0
+    for name, address in (("zen", "192.168.1.3:8080"), ("atlas", "192.168.1.4:8080")):
+        assert run(monkeypatch, "add", target, "--hostname", name, "--host", address) == 0
+        assert run(monkeypatch, "status", target, "--hostname", name) == 0
+    menu, data = launcher._locations()
+    zen = launcher._paths(target, menu, data, hostname="zen")[0]
+    atlas = launcher._paths(target, menu, data, hostname="atlas")[0]
+    original = launcher._paths(target, menu, data)[0]
+    assert f"Name={launcher.TARGETS[target]} (zen)" in zen.read_text()
+    assert '"192.168.1.3:8080"' in zen.read_text()
+    assert '"192.168.1.4:8080"' in atlas.read_text()
+    assert run(monkeypatch, "add", target, "--hostname", "zen") == 0
+    assert '"192.168.1.3:8080"' in zen.read_text()
+    assert run(monkeypatch, "remove", target, "--hostname", "zen") == 0
+    assert not zen.exists()
+    assert atlas.is_file() and original.is_file()
+    assert run(monkeypatch, "remove", target) == 0
+    assert atlas.is_file()
+
+
+def test_named_launcher_rejects_unsafe_or_ambiguous_labels(checkout, tmp_path, monkeypatch):
+    """Labels cannot escape managed paths or target unrelated launcher types."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    for name in ("../outside", "a/b", "", "bad\nname", "x" * 64):
+        with pytest.raises(SystemExit):
+            run(monkeypatch, "add", "gufomon", "--hostname", name)
+    with pytest.raises(SystemExit):
+        run(monkeypatch, "remove", "olmon", "--hostname", "zen")
+    assert not list(tmp_path.rglob("*.desktop"))
+
+
+def test_named_mac_launcher_uses_named_bundle(checkout, tmp_path, monkeypatch):
+    """Named macOS bundles keep their own title, icon and command."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert run(monkeypatch, "add", "gufomon-tui", "--hostname", "zen",
+               "--host", "zen:8080") == 0
+    menu, data = launcher._locations()
+    paths = launcher._paths("gufomon-tui", menu, data, hostname="zen")
+    assert plistlib.loads(paths[3].read_bytes())["CFBundleName"] == "GufoMon (TUI) (zen)"
+    assert paths[1].is_file()
+    assert "zen:8080" in paths[2].read_text()
+    assert run(monkeypatch, "remove", "gufomon-tui", "--hostname", "zen") == 0
 
 
 def test_configuration_menu(checkout, monkeypatch):

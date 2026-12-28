@@ -195,13 +195,17 @@ def _run_web(telemetry: TelemetryConfig, web: WebConfig) -> int:
         The process exit status.
     """
     try:
-        from olmon.web.server import serve
+        from olmon.web.server import _reuse_gufo, serve
     except ImportError as exc:
         sys.stderr.write(
             'Web mode requires the optional dependencies (fastapi, uvicorn[standard]).\n'
             f'Install them with: python -m pip install -e ".[web]"\n'
             f'(import failed: {exc})\n')
         return 2
+    if os.environ.get('INFER_INSIGHTS_REUSE_GUFOMON') == '1' and web.open_browser:
+        result = _reuse_gufo(telemetry, web)
+        if result is not None:
+            return result
     engine = GufoTelemetryEngine(
         telemetry.base, telemetry.interval, stale_after=telemetry.stale_after,
         locf=telemetry.locf, show_legend=telemetry.show_legend,

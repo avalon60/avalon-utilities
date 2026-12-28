@@ -124,7 +124,7 @@ def _replace_text(file: Path, text: str) -> None:
 def _source_digest() -> str:
     files = [ROOT / name for name in ("pyproject.toml", "README.md", "MANIFEST.in")
              if (ROOT / name).is_file()]
-    for directory in ("src", "utils", "docs", "tests", "resources/infer-insights-icons"):
+    for directory in ("src", "utils", "docs", "tests"):
         files.extend(sorted(p for p in (ROOT / directory).rglob("*")
                             if p.is_file() and "__pycache__" not in p.parts
                             and ".pytest_cache" not in p.parts
@@ -361,6 +361,7 @@ def test_wheel(version: str, wheel: Path) -> None:
         for asset in ("index.html", "js/dashboard.js", "css/dashboard.css",
                       "vendor/echarts.min.js"):
             archive.getinfo("olmon/web/static/" + asset)
+        archive.getinfo("olmon/launcher_icons/Linux/olmon.png")
     with tempfile.TemporaryDirectory(prefix="olmon-wheel-") as scratch:
         directory = Path(scratch)
         _run([sys.executable, "-m", "venv", str(directory / "venv")])
@@ -377,6 +378,7 @@ def test_wheel(version: str, wheel: Path) -> None:
               "import olmon.gufo_cli, olmon.identity; "
               "assert olmon.identity.GUFOMON_IDENTITY.name == 'GufoMon'"], directory)
         _run([str(python.with_name("gufomon")), "--help"], directory)
+        _run([str(python.with_name("launcher-setup")), "--help"], directory)
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -69,14 +69,21 @@ No Git state is changed and the utilities do not require a clean checkout.
 
 ## Application menu launchers
 
-Run the utility as your own user from the `infer-insights` directory.
-You can also invoke it by absolute path. Installation needs no administrator
-privileges. It only creates entries in your applications menu.
+The installed `launcher-setup` console command manages the menu entries; the
+`utils/launcher-setup.py` wrapper in a source checkout provides the same
+utility. Run it as your own user from the `infer-insights` directory or by
+absolute path. Installation needs no administrator privileges. It only
+creates entries in your applications menu.
 
 ```bash
 python3 utils/launcher-setup.py add
 python3 utils/launcher-setup.py status
 python3 utils/launcher-setup.py add gufomon-tui
+python3 utils/launcher-setup.py add gufomon --host 192.168.1.3:8080
+python3 utils/launcher-setup.py add gufomon --bind 127.0.0.1 --port 8767
+python3 utils/launcher-setup.py add gufomon --hostname zen --host 192.168.1.3:8080 --port 8766
+python3 utils/launcher-setup.py status gufomon --hostname zen
+python3 utils/launcher-setup.py remove gufomon --hostname zen
 python3 utils/launcher-setup.py remove gufomon-tui
 python3 utils/launcher-setup.py remove
 ```
@@ -96,7 +103,32 @@ entry at a time in a terminal. Press Enter at the selection prompt to quit.
 
 By default web entries require the `[web]` extra. Each starts a local server and
 opens the dashboard in your browser. Closing the browser leaves the server
-running. Press Q to close a terminal dashboard.
+running. On Linux, selecting a local GufoMon web entry again opens the existing
+dashboard when it monitors the same Gufo endpoint. A port used by a different
+target or service is reported as a conflict. Press Q to close a terminal
+dashboard.
+
+Use `--host` with `add gufomon` or `add gufomon-tui` to select the Gufo
+service that a locally started GufoMon monitors. Include the service port when
+needed. The host is retained by subsequent `add` and `status` commands; pass
+another `--host` to change it. The desktop must be able to reach the service.
+The web dashboard still runs locally, normally on port 8766.
+
+For `add gufomon`, `--bind` and `--port` select the GufoMon web server's
+listening address and port. They are retained across checks and repairs, like
+`--host`. An explicit `--site` selects the existing-dashboard mode instead.
+On Linux the locally started GufoMon launcher opens a Google Chrome or
+Chromium app window without browser tabs; one of those browsers is required.
+Restrict access to trusted networks if the server listens beyond loopback.
+
+Use `--hostname` with `add`, `status`, or `remove` for `gufomon` or
+`gufomon-tui` to manage a separate named entry. For example, `--hostname zen`
+appends `(zen)` to its menu title. It is a case-sensitive label, not the
+network address; set that separately with `--host`. Labels contain 1–63
+letters, digits, dots, underscores or hyphens and start with a letter or
+digit. Use the same label for repair or removal. Without a label, commands
+act on the original unnamed entries only, including bulk status and removal.
+Choose a distinct local `--port` for each web monitor running at the same time.
 
 If a service already runs a dashboard on Linux, give its reachable URL
 to the installer. For example, for a service listening on loopback, run
@@ -107,13 +139,15 @@ The entry opens the running dashboard with `omarchy-launch-webapp` or
 `xdg-open`. Subsequent `add` calls keep the URL until you supply another
 one or remove the entry. `status` checks the launcher files and opener
 without contacting the service.
+`--site` selects the existing GufoMon or OlMon dashboard URL, not the Gufo
+service address. Supplying `--site` or `--host` replaces the other mode.
 
 On Linux and macOS the utility locates the checkout from the script's own
 path. It searches the active virtual environment, the previously recorded
 command directory, the checkout's `.venv/bin`, the running interpreter's
-directory and finally `PATH`. It saves absolute paths and copies icons from
-`resources/infer-insights-icons`. Keep the launcher script available for
-the configuration entry.
+directory and finally `PATH`. It saves absolute paths and copies icons
+bundled in the package (`olmon/launcher_icons`). Keep the launcher utility
+available for the configuration entry.
 
 Run `status` to check for missing files and stale commands. If you move a
 virtual environment, recreate it with the monitors installed, activate it and
