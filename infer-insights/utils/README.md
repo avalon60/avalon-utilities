@@ -1,7 +1,8 @@
-# OLMON maintenance utilities
+# Infer Insights maintenance utilities
 
-These source-checkout utilities adapt the package, publish and version workflow
-from CTk Theme Builder to OLMON's setuptools package. They use Python 3.9+
+These utilities support packaging, publishing, versioning and application menu
+entries for Infer Insights, which includes OlMon and GufoMon. The release
+workflow adapts CTk Theme Builder's utilities to the setuptools package. They use Python 3.9+
 and portable Bash; Poetry, eval, Git commits and tags are not used. Run from any
 working directory. Set PYTHON to one interpreter executable if needed
 (for example the absolute path to your virtual environment's Python).
@@ -14,9 +15,10 @@ obtain setuptools and wheel.
 ## Release workflow
 
 The distribution name is `infer-insights`. Wheel and source archive filenames
-use `infer_insights`. The installed command and Python package are both `olmon`.
+use `infer_insights`. The package provides `olmon`, `gufomon` and
+`launcher-setup` commands; the Python package is `olmon`.
 
-From the OLMON directory:
+From the `infer-insights` directory:
 
 ```bash
 python utils/release_tools.py --version
@@ -28,7 +30,7 @@ python utils/release_tools.py --version
 ./utils/publish.sh 0.2.1 pypi
 ```
 
-Every wrapper supports --help. These new OLMON wrappers use positional version
+Every wrapper supports --help. These release wrappers use positional version
 and repository operands; CTk's -v/-V options are intentionally not copied.
 The package and publish operations require the version to match both
 pyproject.toml and src/olmon/__init__.py. Only stable MAJOR.MINOR.PATCH releases
@@ -69,29 +71,42 @@ No Git state is changed and the utilities do not require a clean checkout.
 
 ## Application menu launchers
 
-The installed `launcher-setup` console command manages the menu entries; the
-`utils/launcher-setup.py` wrapper in a source checkout provides the same
-utility. Run it as your own user from the `infer-insights` directory or by
-absolute path. Installation needs no administrator privileges. It only
-creates entries in your applications menu.
+The installed `launcher-setup` console command manages menu entries. Run it
+as your own user; it creates per-user entries, icons and installation records
+without administrator privileges. Activate the environment containing
+Infer Insights before running the examples below:
 
 ```bash
-python3 utils/launcher-setup.py add
-python3 utils/launcher-setup.py status
-python3 utils/launcher-setup.py add gufomon-tui
-python3 utils/launcher-setup.py add gufomon --host 192.168.1.3:8080
-python3 utils/launcher-setup.py add gufomon --bind 127.0.0.1 --port 8767
-python3 utils/launcher-setup.py add gufomon --hostname zen --host 192.168.1.3:8080 --port 8766
-python3 utils/launcher-setup.py status gufomon --hostname zen
-python3 utils/launcher-setup.py remove gufomon --hostname zen
-python3 utils/launcher-setup.py remove gufomon-tui
-python3 utils/launcher-setup.py remove
+source ~/Apps/infer-insights-env/bin/activate
+```
+
+Alternatively, use the full path `~/Apps/infer-insights-env/bin/launcher-setup`
+in place of `launcher-setup`. Substitute your environment's path if different.
+The implementation is in `src/olmon/launcher_setup.py`. The optional
+`utils/launcher-setup.py` wrapper delegates to it and supports running from a
+source checkout without installing the package; the installed command does not
+require that wrapper.
+
+```bash
+launcher-setup add
+launcher-setup status
+launcher-setup add gufomon-tui
+launcher-setup add gufomon --host 192.168.1.3:8080
+launcher-setup add gufomon --bind 127.0.0.1 --port 8767
+launcher-setup add gufomon --hostname zen --host 192.168.1.3:8080 --port 8766
+launcher-setup add gufomon-tui --hostname zen --host 192.168.1.3:8080
+launcher-setup status gufomon --hostname zen
+launcher-setup remove gufomon --hostname zen
+launcher-setup remove gufomon-tui --hostname zen
+launcher-setup remove gufomon-tui
+launcher-setup remove
 ```
 
 The first four entries form the default menu. Use `add all` to include the
 optional GufoMon terminal dashboard. Select **Infer-Insights Menu Configuration**
-or run `python3 utils/launcher-setup.py configure` to manage one
-entry at a time in a terminal. Press Enter at the selection prompt to quit.
+or run `launcher-setup configure` to manage the unnamed
+entries one at a time in a terminal. Use the named commands below to manage
+entries created with `--hostname`. Press Enter at the selection prompt to quit.
 
 | Target | Menu name | Command |
 | --- | --- | --- |
@@ -100,6 +115,20 @@ entry at a time in a terminal. Press Enter at the selection prompt to quit.
 | `gufomon` | GufoMon (Web) | `gufomon --web --open-browser` |
 | `config` | Infer-Insights Menu Configuration | Launcher utility with `configure` |
 | `gufomon-tui` | GufoMon (TUI) | `gufomon` |
+
+| Option | Applies to | Purpose |
+| --- | --- | --- |
+| `--host HOST` | `add gufomon` and `add gufomon-tui` | Gufo telemetry address; include its port, such as `192.168.1.3:8080`. |
+| `--hostname LABEL` | `add`, `status` and `remove` for `gufomon` or `gufomon-tui` | Name a separate menu entry; this does not set its Gufo address. |
+| `--bind ADDRESS` | `add gufomon` | Address on which the local GufoMon web server listens. |
+| `--port PORT` | `add gufomon` | Port on which the local GufoMon web server listens. |
+| `--site URL` | Linux `add olmon` or `add gufomon` | Open an already-running web dashboard; do not combine with `--host`, `--bind` or `--port`. |
+
+`--bind` and `--port` are **web-server options**. Do not pass them to
+`gufomon-tui`: the terminal dashboard does not start a web server. The port
+in `--host` is different: it identifies the remote Gufo service and is valid
+for both the web and terminal entries. For example, the named terminal command
+above connects to Gufo on Zen at port 8080 without using port 8766.
 
 By default web entries require the `[web]` extra. Each starts a local server and
 opens the dashboard in your browser. Closing the browser leaves the server
@@ -132,7 +161,7 @@ Choose a distinct local `--port` for each web monitor running at the same time.
 
 If a service already runs a dashboard on Linux, give its reachable URL
 to the installer. For example, for a service listening on loopback, run
-`python3 utils/launcher-setup.py add olmon --site http://127.0.0.1:8765/`.
+`launcher-setup add olmon --site http://127.0.0.1:8765/`.
 For a service bound to a specific LAN address, use that address and port.
 For a wildcard bind, use a reachable address such as loopback.
 The entry opens the running dashboard with `omarchy-launch-webapp` or
@@ -142,9 +171,9 @@ without contacting the service.
 `--site` selects the existing GufoMon or OlMon dashboard URL, not the Gufo
 service address. Supplying `--site` or `--host` replaces the other mode.
 
-On Linux and macOS the utility locates the checkout from the script's own
-path. It searches the active virtual environment, the previously recorded
-command directory, the checkout's `.venv/bin`, the running interpreter's
+On Linux and macOS the utility searches the active virtual environment, the
+previously recorded command directory, the checkout's `.venv/bin` when run
+from a checkout, the running interpreter's
 directory and finally `PATH`. It saves absolute paths and copies icons
 bundled in the package (`olmon/launcher_icons`). Keep the launcher utility
 available for the configuration entry.
@@ -153,8 +182,9 @@ Run `status` to check for missing files and stale commands. If you move a
 virtual environment, recreate it with the monitors installed, activate it and
 run `add` again. Repeat for any optional entries. A stale entry gives
 `status` a non-zero exit code. Repeating `add` skips current entries.
-`remove` covers all entries by default and works after an environment has
-gone. The utility checks its installation records and file contents before
+`remove` covers all unnamed entries by default and works after an environment
+has gone. Remove named entries individually with the same `--hostname` used
+to add them. The utility checks its installation records and file contents before
 changing or deleting entries. It preserves unrelated and edited files.
 
 - **Linux Mint and Omarchy** use `$XDG_DATA_HOME/applications`. An unset,
@@ -191,7 +221,7 @@ an appropriate existing desktop directory to install it. Existing files and
 symlinks are never overwritten.
 
 Shortcuts open the configured URL in the browser; they do not launch or manage
-an OLMON server. Credentials, whitespace, backslashes and non-HTTP(S) schemes
+an OlMon or GufoMon server. Credentials, whitespace, backslashes and non-HTTP(S) schemes
 are rejected. Desktop environments may ask you to trust the shortcut, and
 application discovery depends on the desktop launcher. Native Windows/macOS launch
 and Linux desktop integration require validation on the target desktop;

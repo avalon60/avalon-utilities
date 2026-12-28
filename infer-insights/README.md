@@ -1,4 +1,4 @@
-# infer-insights — OlMon and GufoMon
+# Infer Insights — OlMon and GufoMon
 
 The `infer-insights` distribution ships two read-only Linux monitors for local
 LLM servers over one shared telemetry core:
@@ -106,11 +106,15 @@ previous distribution first with `python -m pip uninstall avalon-olmon`
 or `python -m pip uninstall olmon`, depending on which you installed.
 
 ```bash
-python3 -m venv ~/olmon-venv
-source ~/olmon-venv/bin/activate
+mkdir -p ~/Apps
+python3 -m venv ~/Apps/infer-insights-env
+source ~/Apps/infer-insights-env/bin/activate
 ```
 
-In a new shell, run `source ~/olmon-venv/bin/activate` before using `olmon`.
+In a new shell, run `source ~/Apps/infer-insights-env/bin/activate` before
+using `olmon`, `gufomon` or `launcher-setup`. This environment is shared by
+both monitors. If you already use a different environment, you can continue
+to use it by activating it or invoking its commands by full path.
 
 ### Install from PyPI
 
@@ -151,7 +155,7 @@ python -m pip install "./infer_insights-0.4.0-py3-none-any.whl[web]"
 
 ### Install from source
 
-From the `olmon/` directory containing `pyproject.toml`, run one of these
+From the `infer-insights/` directory containing `pyproject.toml`, run one of these
 commands in an activated virtual environment:
 
 ```bash
@@ -496,7 +500,7 @@ window.
 
 Install OLMON with the `[web]` extra as described in
 [Requirements and installation](#requirements-and-installation). The unit
-below assumes the executable is at `~/olmon-venv/bin/olmon`. If you installed
+below assumes the executable is at `~/Apps/infer-insights-env/bin/olmon`. If you installed
 it elsewhere, use the full path returned by `command -v olmon`. Stop any
 manually started OLMON web server using port 8765 before starting the service.
 
@@ -511,7 +515,7 @@ Description=OLMON web dashboard
 
 [Service]
 Type=exec
-ExecStart=%h/olmon-venv/bin/olmon --web --bind 127.0.0.1 --port 8765
+ExecStart=%h/Apps/infer-insights-env/bin/olmon --web --bind 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=5s
 
@@ -584,7 +588,7 @@ If `192.168.1.3` is assigned to the machine running OLMON, replace the unit's
 `ExecStart` line with the following.
 
 ```ini
-ExecStart=%h/olmon-venv/bin/olmon --web --bind 192.168.1.3 --port 8765
+ExecStart=%h/Apps/infer-insights-env/bin/olmon --web --bind 192.168.1.3 --port 8765
 ```
 
 Run `systemctl --user daemon-reload` and
@@ -790,8 +794,17 @@ same time, choose a different local `--port` for each one.
 Select **GufoMon (Web)** in the applications menu. The entry starts GufoMon
 locally with that `--host` and opens its dashboard. The desktop must be able
 to reach Gufo's endpoints on Zen. The menu entry does not start Gufo itself.
-Closing the browser leaves GufoMon running. Use `add gufomon-tui --host ...`
-to configure the optional terminal entry instead. The selected host is kept
+Closing the browser leaves GufoMon running. To configure a named terminal
+entry for Zen, use:
+
+```bash
+launcher-setup add gufomon-tui --hostname zen --host 192.168.1.3:8080
+```
+
+Do not add `--port` or `--bind` to the terminal command: those options configure
+the GufoMon web server, which the terminal dashboard does not start. The
+`:8080` in `--host` is the Gufo service port and is still required here.
+The selected host is kept
 when the entry is checked or repaired; pass a new host to change it. Without
 a host override, GufoMon uses `GUFO_HOST` or its local default as described
 below.
@@ -904,11 +917,11 @@ to override the model's native capacity.
 
 ## Architecture
 
-OLMON is layered so that monitoring logic is written once and presented twice:
+Infer Insights shares its presentation layers between OlMon and GufoMon:
 
-- **Core** (`olmon.core`) — presentation-independent: Ollama API, journal
-  following, resource collection, history, and the `TelemetryEngine` that
-  produces a typed `Snapshot`.
+- **Core** (`olmon.core`) — presentation-independent: Ollama and Gufo API
+  polling, Ollama journal following, resource collection, history, and
+  telemetry engines that produce a typed `Snapshot`.
 - **Terminal** (`olmon.terminal`) — composes a `Snapshot` into a width-aware
   TUI.
 - **Web** (`olmon.web`) — a `TelemetryService` runs collection in a background
@@ -970,7 +983,7 @@ access. The telemetry cores are exercised against stubbed API, journal and
 resource sources.
 
 ```bash
-# From the repository root in the source checkout
+# From the infer-insights directory in the source checkout
 python -m pip install ".[dev,web]"
 python -m pytest                        # expect 246 passed, 1 skipped
 node --test tests/test_dashboard.cjs    # expect 18 passed, 0 failed (needs node)
@@ -986,14 +999,14 @@ a stubbed Gufo HTTP surface; no live service is required.
 
 ## Packaging and release
 
-OLMON ships as a standard source distribution and wheel:
+Infer Insights ships as a standard source distribution and wheel:
 
 ```bash
 pip install build
 python -m build                 # produces dist/infer_insights-0.4.0.tar.gz and .whl
 ```
 
-The `olmon` and `gufomon` console scripts are provided via the
+The `olmon`, `gufomon` and `launcher-setup` console scripts are provided via the
 `[project.scripts]` entry points. The web dashboard's static assets
 (including the bundled ECharts) are included as package data.
 
@@ -1060,7 +1073,7 @@ shortcuts. The `launcher-setup` menu utility ships in the wheel; the dashboard
 shortcut and release utilities still run from the source checkout. On Omarchy,
 the Linux shortcut can be installed in the user applications directory for
 discovery in the Apps menu; the utility guide includes create, update and
-delete commands. For example, from the `olmon` source directory on Omarchy:
+delete commands. For example, from the `infer-insights` source directory on Omarchy:
 
 ```bash
 launcher_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
