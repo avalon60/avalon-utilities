@@ -144,6 +144,7 @@ body { display: flex; flex-direction: column; min-height: 100dvh; }
 
 summary { cursor: pointer; font-weight: 600; }
 .section-title { margin-right: 8px; }
+#resourcesTitle { overflow-wrap: anywhere; }
 .headline { color: var(--muted); font-size: 13px; font-weight: 400; }
 .headline-item { display: inline-block; max-width: 100%; margin-right: 12px; overflow-wrap: anywhere; }
 .service-details { flex-basis: 100%; min-width: 0; border-top: 1px solid var(--border); padding-top: 6px; }

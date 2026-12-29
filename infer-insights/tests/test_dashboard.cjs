@@ -176,6 +176,39 @@ test('Compact is the default and Detailed survives reload alongside existing pre
   assert.equal(reloaded.elements.get('locfBtn').attributes['aria-pressed'], 'false');
 });
 
+test('Both display modes identify resource telemetry by monitor hostname rather than server endpoint', () => {
+  for (const displayMode of ['compact', 'detailed']) {
+    const d = dashboard(new Map([['olmon.prefs', JSON.stringify({displayMode})]]));
+    const s = snapshot();
+    s.host.hostname = 'liberator';
+    s.host.endpoint = 'http://zen:8080';
+    s.resources = [
+      {label: 'CPU', value: 12.5},
+      {label: 'System RAM', value: 42},
+      {label: 'GPU VRAM', value: 67}
+    ];
+    send(d.sockets[0], {type: 'init', snapshot: s, history: []});
+    assert.equal(d.elements.get('resourcesTitle').textContent, 'Monitor host resources (liberator)');
+    for (const {label, value} of s.resources) {
+      assert.ok(d.elements.get('resourcesHeadline').innerHTML.includes(label + ' ' + value.toFixed(1) + '%'));
+      assert.ok(d.elements.get('resources').innerHTML.includes(value.toFixed(1) + '%'));
+    }
+    // Hostnames remain literal text, including long names and HTML-like input.
+    s.host.hostname = 'monitor-'.repeat(32) + '<host>';
+    send(d.sockets[0], {type: 'tick', snapshot: s});
+    assert.equal(d.elements.get('resourcesTitle').textContent,
+      'Monitor host resources (' + s.host.hostname + ')');
+    delete s.host.hostname;
+    send(d.sockets[0], {type: 'tick', snapshot: s});
+    assert.equal(d.elements.get('resourcesTitle').textContent, 'Monitor host resources');
+  }
+});
+
+test('Resource summary explains local CPU, RAM and GPU semantics before telemetry arrives', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/olmon/web/static/index.html'), 'utf8');
+  assert.match(html, /title="CPU, system RAM and GPU statistics are collected on the machine running the monitor, not on the remote inference server\."/);
+});
+
 
 test('Side by side persists independently of Compact and can be switched off', () => {
   const prefs = new Map();

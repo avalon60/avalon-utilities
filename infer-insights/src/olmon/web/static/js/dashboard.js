@@ -346,6 +346,9 @@
   }
 
   function renderResources() {
+    const hostname = state.snapshot && state.snapshot.host && state.snapshot.host.hostname;
+    document.getElementById('resourcesTitle').textContent = 'Monitor host resources' +
+      (hostname ? ' (' + hostname + ')' : '');
     const res = (state.snapshot && state.snapshot.resources) || [];
     const format = r => r.value == null ? 'N/A' : r.value.toFixed(1) + '%';
     renderHeadline('resourcesHeadline', res.map(r => esc(r.label) + ' ' + format(r)),
