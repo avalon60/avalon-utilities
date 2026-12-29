@@ -34,6 +34,7 @@ dev = [
 [project.scripts]
 olmon = "olmon.cli:main"
 gufomon = "olmon.gufo_cli:main"
+launcher-setup = "olmon.launcher_setup:main"
 
 [project.urls]
 Homepage = "https://example.invalid/olmon"
@@ -43,6 +44,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "olmon.web" = ["static/**/*"]
+"olmon" = ["launcher_icons/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

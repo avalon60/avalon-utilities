@@ -1,4 +1,4 @@
-# infer-insights — OlMon and GufoMon
+# Infer Insights — OlMon and GufoMon
 
 The `infer-insights` distribution ships two read-only Linux monitors for local
 LLM servers over one shared telemetry core:
@@ -54,6 +54,11 @@ Author: Clive Bostock
 - [Web dashboard](#web-dashboard)
   - [Run OLMON as a systemd user service](#run-olmon-as-a-systemd-user-service)
 - [GufoMon — Gufo monitor](#gufomon--gufo-monitor)
+  - [Monitoring a remote server](#monitoring-a-remote-server)
+  - [GufoMon topology examples](#gufomon-topology-examples)
+  - [GufoMon menu launchers and shared dashboards](#gufomon-menu-launchers-and-shared-dashboards)
+  - [GufoMon command-line options](#command-line-options-1)
+  - [GufoMon limitations](#gufomon-limitations)
 - [Architecture](#architecture)
 - [Project layout](#project-layout)
 - [Testing](#testing)
@@ -62,6 +67,7 @@ Author: Clive Bostock
 - [Limitations and out-of-scope](#limitations-and-out-of-scope)
 - [Troubleshooting](#troubleshooting)
 - [Licence](#licence)
+- [Maintenance utilities](#maintenance-utilities)
 
 ## Features
 
@@ -100,11 +106,15 @@ previous distribution first with `python -m pip uninstall avalon-olmon`
 or `python -m pip uninstall olmon`, depending on which you installed.
 
 ```bash
-python3 -m venv ~/olmon-venv
-source ~/olmon-venv/bin/activate
+mkdir -p ~/Apps
+python3 -m venv ~/Apps/infer-insights-env
+source ~/Apps/infer-insights-env/bin/activate
 ```
 
-In a new shell, run `source ~/olmon-venv/bin/activate` before using `olmon`.
+In a new shell, run `source ~/Apps/infer-insights-env/bin/activate` before
+using `olmon`, `gufomon` or `launcher-setup`. This environment is shared by
+both monitors. If you already use a different environment, you can continue
+to use it by activating it or invoking its commands by full path.
 
 ### Install from PyPI
 
@@ -145,7 +155,7 @@ python -m pip install "./infer_insights-0.4.0-py3-none-any.whl[web]"
 
 ### Install from source
 
-From the `olmon/` directory containing `pyproject.toml`, run one of these
+From the `infer-insights/` directory containing `pyproject.toml`, run one of these
 commands in an activated virtual environment:
 
 ```bash
@@ -490,7 +500,7 @@ window.
 
 Install OLMON with the `[web]` extra as described in
 [Requirements and installation](#requirements-and-installation). The unit
-below assumes the executable is at `~/olmon-venv/bin/olmon`. If you installed
+below assumes the executable is at `~/Apps/infer-insights-env/bin/olmon`. If you installed
 it elsewhere, use the full path returned by `command -v olmon`. Stop any
 manually started OLMON web server using port 8765 before starting the service.
 
@@ -505,7 +515,7 @@ Description=OLMON web dashboard
 
 [Service]
 Type=exec
-ExecStart=%h/olmon-venv/bin/olmon --web --bind 127.0.0.1 --port 8765
+ExecStart=%h/Apps/infer-insights-env/bin/olmon --web --bind 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=5s
 
@@ -578,7 +588,7 @@ If `192.168.1.3` is assigned to the machine running OLMON, replace the unit's
 `ExecStart` line with the following.
 
 ```ini
-ExecStart=%h/olmon-venv/bin/olmon --web --bind 192.168.1.3 --port 8765
+ExecStart=%h/Apps/infer-insights-env/bin/olmon --web --bind 192.168.1.3 --port 8765
 ```
 
 Run `systemctl --user daemon-reload` and
@@ -628,6 +638,194 @@ gufomon --web --port 8767                 # Run beside OlMon on one host
 
 Web mode needs the same [`web` extra](#requirements-and-installation) as
 OlMon; the terminal needs only the standard library.
+
+### GufoMon topology examples
+
+These examples use Zen (`192.168.1.3`) for Gufo, a desktop
+(`192.168.1.7`) for the browser, and port `8080` for Gufo's HTTP service.
+Replace these addresses and ports with your own. Install `infer-insights[web]`
+on the machine that runs GufoMon. The `launcher-setup` commands below create
+or update a menu entry on the machine where they are run; selecting that entry
+performs the stated action.
+
+`--host` identifies the **Gufo telemetry source**. `--bind` and `--port`
+control where the **GufoMon web server** listens. `--site` tells a menu
+entry to open an **already-running GufoMon dashboard**. An address beginning
+with `127.0.0.1` refers to the machine making that connection; it is not a
+network address for other machines.
+
+#### Gufo and GufoMon on the desktop
+
+Gufo and GufoMon both run on the desktop; the browser connects locally:
+
+```text
+Browser → GufoMon 127.0.0.1:8766 → Gufo 127.0.0.1:8080
+```
+
+On the desktop, configure and select **GufoMon (Web)**:
+
+```bash
+launcher-setup add gufomon --host 127.0.0.1:8080 --bind 127.0.0.1 --port 8766
+```
+
+Open `http://127.0.0.1:8766/` if the app window does not open. This example
+requires Gufo to be running on the desktop at port 8080.
+
+#### Gufo on Zen, GufoMon on the desktop
+
+GufoMon and the browser run on the desktop; GufoMon collects metrics from Zen:
+
+```text
+Desktop browser → desktop GufoMon 127.0.0.1:8766 → Zen Gufo 192.168.1.3:8080
+```
+
+On the desktop, configure and select **GufoMon (Web)**:
+
+```bash
+launcher-setup add gufomon --host 192.168.1.3:8080 --bind 127.0.0.1 --port 8766
+```
+
+The dashboard is at `http://127.0.0.1:8766/` on the desktop. The desktop must
+be able to reach Gufo on Zen, including its `/health`, `/v1/models`, `/props`
+and `/metrics` endpoints. CPU, RAM and GPU readings describe the desktop,
+where GufoMon runs.
+
+#### Share a GufoMon server running on the desktop
+
+Gufo remains on Zen. GufoMon runs on the desktop and serves several browsers:
+
+```text
+Browser(s) → desktop GufoMon 192.168.1.7:8766 → Zen Gufo 192.168.1.3:8080
+```
+
+On the desktop, configure and select **GufoMon (Web)**:
+
+```bash
+launcher-setup add gufomon --host 192.168.1.3:8080 --bind 192.168.1.7 --port 8766
+```
+
+While GufoMon is running, open `http://192.168.1.7:8766/` from the desktop
+or another authorised machine. The listening address must belong to the
+desktop, and its firewall must allow the other machines to reach the port.
+Restrict access to a trusted network; the dashboard has no built-in login.
+
+#### Gufo and a shared GufoMon server on Zen
+
+GufoMon runs alongside Gufo on Zen. The desktop opens its dashboard remotely:
+
+```text
+Desktop browser → Zen GufoMon 192.168.1.3:8766 → Zen Gufo 127.0.0.1:8080
+```
+
+On Zen, start GufoMon and leave it running, or arrange for a service manager
+to start it:
+
+```bash
+gufomon --web --host 127.0.0.1:8080 --bind 192.168.1.3 --port 8766
+```
+
+On a Linux desktop, configure a menu entry to open that running dashboard:
+
+```bash
+launcher-setup add gufomon --site http://192.168.1.3:8766/
+```
+
+Selecting the entry opens the site; it does not start GufoMon on Zen. Other
+authorised browsers can use the same URL. Zen's firewall must permit access
+to port 8766. Restrict access to a trusted network; the dashboard has no
+built-in login. CPU, RAM and GPU readings describe Zen in this topology.
+
+For each topology, GufoMon must be able to reach Gufo, and only one process
+can listen on a given address and port at a time. Closing a dashboard window
+does not stop its GufoMon server. On Linux, selecting a local GufoMon web menu
+entry again reopens the existing dashboard if it monitors the same Gufo
+endpoint. If the port belongs to another service or Gufo target, the launcher
+reports a conflict; choose a different port or stop the other service.
+
+### GufoMon menu launchers and shared dashboards
+
+There are two separate addresses in a web dashboard setup:
+
+- **Gufo service:** the inference server that GufoMon polls, for example
+  `http://192.168.1.3:8080` on Zen.
+- **GufoMon web server:** the process that collects telemetry and serves the
+  dashboard to browsers. When started on your desktop, its default address is
+  `http://127.0.0.1:8766` on that desktop.
+
+To start GufoMon on your desktop from the applications menu and monitor Gufo
+on Zen, install or update the GufoMon web entry with the Gufo address:
+
+```bash
+launcher-setup add gufomon --host 192.168.1.3:8080
+```
+
+To choose the local GufoMon web server's listening address and port, add
+`--bind` and `--port`, for example:
+
+```bash
+launcher-setup add gufomon --host 192.168.1.3:8080 --bind 127.0.0.1 --port 8767
+```
+
+These options configure GufoMon's web server; `--host` still selects Gufo's
+telemetry endpoint. On Linux the launcher opens the dashboard in a Google
+Chrome or Chromium app window without browser tabs. Install one of these
+browsers to use the GufoMon web launcher. A wildcard bind listens on network
+interfaces, so restrict access to a trusted network.
+
+To keep separate menu entries for different Gufo hosts, give each entry a
+`--hostname` label and select its telemetry address with `--host`:
+
+```bash
+launcher-setup add gufomon --hostname zen --host 192.168.1.3:8080 --port 8766
+launcher-setup add gufomon --hostname atlas --host 192.168.1.4:8080 --port 8767
+launcher-setup status gufomon --hostname zen
+launcher-setup remove gufomon --hostname zen
+```
+
+The entries appear as **GufoMon (Web) (zen)** and **GufoMon (Web) (atlas)**.
+The label identifies the menu entry; it does not select the telemetry host.
+It is case-sensitive and must contain 1–63 letters, digits, dots, underscores
+or hyphens, starting with a letter or digit. Supply the same label to check,
+repair or remove that entry. Omitting `--hostname` addresses the original
+unnamed entry; bulk status and removal without a label cover unnamed entries
+only. Named terminal entries also use `--hostname`. If web monitors run at the
+same time, choose a different local `--port` for each one.
+
+Select **GufoMon (Web)** in the applications menu. The entry starts GufoMon
+locally with that `--host` and opens its dashboard. The desktop must be able
+to reach Gufo's endpoints on Zen. The menu entry does not start Gufo itself.
+Closing the browser leaves GufoMon running. To configure a named terminal
+entry for Zen, use:
+
+```bash
+launcher-setup add gufomon-tui --hostname zen --host 192.168.1.3:8080
+```
+
+Do not add `--port` or `--bind` to the terminal command: those options configure
+the GufoMon web server, which the terminal dashboard does not start. The
+`:8080` in `--host` is the Gufo service port and is still required here.
+The selected host is kept
+when the entry is checked or repaired; pass a new host to change it. Without
+a host override, GufoMon uses `GUFO_HOST` or its local default as described
+below.
+
+Alternatively, multiple browsers can share one already-running GufoMon web
+server. For example, start it on Zen with its web server listening on Zen's
+LAN address, then use `http://192.168.1.3:8766/` in each browser. On Linux,
+create a menu entry that opens that existing dashboard with:
+
+```bash
+launcher-setup add gufomon --site http://192.168.1.3:8766/
+```
+
+`--site` is the **GufoMon dashboard URL**; it opens the browser and does not
+start GufoMon. Something else must start and maintain that server. By default,
+GufoMon binds to loopback (`127.0.0.1`), so other machines cannot reach it;
+set `--bind` to an appropriate reachable address and allow access through any
+firewall when sharing it. Restrict access to a trusted network. Supplying
+`--host` or `--site` replaces the other mode for that menu entry. See the
+[menu launcher guide](utils/README.md#application-menu-launchers) for
+platform details and entry management.
 
 ### Command-line options
 
@@ -719,11 +917,11 @@ to override the model's native capacity.
 
 ## Architecture
 
-OLMON is layered so that monitoring logic is written once and presented twice:
+Infer Insights shares its presentation layers between OlMon and GufoMon:
 
-- **Core** (`olmon.core`) — presentation-independent: Ollama API, journal
-  following, resource collection, history, and the `TelemetryEngine` that
-  produces a typed `Snapshot`.
+- **Core** (`olmon.core`) — presentation-independent: Ollama and Gufo API
+  polling, Ollama journal following, resource collection, history, and
+  telemetry engines that produce a typed `Snapshot`.
 - **Terminal** (`olmon.terminal`) — composes a `Snapshot` into a width-aware
   TUI.
 - **Web** (`olmon.web`) — a `TelemetryService` runs collection in a background
@@ -785,7 +983,7 @@ access. The telemetry cores are exercised against stubbed API, journal and
 resource sources.
 
 ```bash
-# From the repository root in the source checkout
+# From the infer-insights directory in the source checkout
 python -m pip install ".[dev,web]"
 python -m pytest                        # expect 246 passed, 1 skipped
 node --test tests/test_dashboard.cjs    # expect 18 passed, 0 failed (needs node)
@@ -801,14 +999,14 @@ a stubbed Gufo HTTP surface; no live service is required.
 
 ## Packaging and release
 
-OLMON ships as a standard source distribution and wheel:
+Infer Insights ships as a standard source distribution and wheel:
 
 ```bash
 pip install build
 python -m build                 # produces dist/infer_insights-0.4.0.tar.gz and .whl
 ```
 
-The `olmon` and `gufomon` console scripts are provided via the
+The `olmon`, `gufomon` and `launcher-setup` console scripts are provided via the
 `[project.scripts]` entry points. The web dashboard's static assets
 (including the bundled ECharts) are included as package data.
 
@@ -860,22 +1058,22 @@ one before public redistribution.
 
 ## Maintenance utilities
 
-To add OlMon and GufoMon to your applications menu, run
-`python3 utils/launcher-setup.py add` from the `infer-insights`
-directory. Select **Infer-Insights Menu Configuration** to manage individual
-entries. Use `status` to detect stale commands, `add` to repair them and
-`remove` to uninstall the entries. See the
+To add OlMon and GufoMon to your applications menu, run the installed
+`launcher-setup add` command, or `python3 utils/launcher-setup.py add` from
+the `infer-insights` directory in a source checkout. Select
+**Infer-Insights Menu Configuration** to manage individual entries. Use
+`status` to detect stale commands, `add` to repair them and `remove` to
+uninstall the entries. See the
 [menu launcher guide](utils/README.md#application-menu-launchers) for individual
 dashboards, environment detection and platform requirements.
 
 See [utils/README.md](utils/README.md) for version-synchronised builds, explicit
 PyPI/TestPyPI publishing, wheel smoke tests and cross-platform dashboard URL
-shortcuts. Utilities are run from the source checkout. On Omarchy, the Linux
-shortcut can be installed in the user applications directory for discovery in
-the Apps menu; the utility guide includes create, update and delete commands.
-The wheel does not install these maintenance utilities: use the source checkout
-or source distribution on the computer where the shortcut is to be created.
-For example, from the `olmon` source directory on Omarchy:
+shortcuts. The `launcher-setup` menu utility ships in the wheel; the dashboard
+shortcut and release utilities still run from the source checkout. On Omarchy,
+the Linux shortcut can be installed in the user applications directory for
+discovery in the Apps menu; the utility guide includes create, update and
+delete commands. For example, from the `infer-insights` source directory on Omarchy:
 
 ```bash
 launcher_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"

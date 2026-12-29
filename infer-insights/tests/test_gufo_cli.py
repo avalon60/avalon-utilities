@@ -22,6 +22,7 @@ from olmon.identity import GUFOMON_IDENTITY
 def clean_env(monkeypatch):
     """Keep the ambient GUFO_HOST out of resolution tests."""
     monkeypatch.delenv('GUFO_HOST', raising=False)
+    monkeypatch.delenv('INFER_INSIGHTS_REUSE_GUFOMON', raising=False)
 
 
 def test_resolve_host_prefers_argument_then_environment_then_default():
@@ -134,6 +135,18 @@ def test_web_mode_wires_identity_and_gufo_engine(monkeypatch):
     assert captured['engine'].base == 'http://zen:8080'
     assert captured['telemetry'].base == 'http://zen:8080'
     assert captured['web'].enabled is True
+
+
+def test_launcher_reopens_matching_server_without_starting_another(monkeypatch):
+    """The menu launch path exits after reusing an existing server."""
+    import olmon.web.server as web_server
+    monkeypatch.setenv('INFER_INSIGHTS_REUSE_GUFOMON', '1')
+    seen = []
+    monkeypatch.setattr(web_server, '_reuse_gufo',
+                        lambda telemetry, web: seen.append((telemetry.base, web.port)) or 0)
+    monkeypatch.setattr(web_server, 'serve', lambda *_a, **_kw: pytest.fail('started another server'))
+    assert gufo_cli.main(['--web', '--open-browser', '--host', 'zen:8080']) == 0
+    assert seen == [('http://zen:8080', 8766)]
 
 
 def test_terminal_mode_wires_identity_and_gufo_engine(monkeypatch):

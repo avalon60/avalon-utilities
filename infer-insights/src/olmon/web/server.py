@@ -7,8 +7,12 @@ together here. The heavy lifting lives in :mod:`olmon.web.service`,
 from __future__ import annotations
 
 import asyncio
+import http.client
+import json
 import logging
 import os
+import shutil
+import subprocess
 import webbrowser
 
 from fastapi import FastAPI, WebSocket
@@ -84,6 +88,56 @@ def _open_dashboard(url: str) -> None:
     if not opened:
         logging.getLogger('uvicorn.error').warning(
             'Could not open a browser. Open the dashboard manually: %s', url)
+
+
+def _port_conflict(url: str, reason: str) -> int:
+    """Report why an existing listener cannot safely be reused."""
+    message = f'Cannot open {url}: {reason}'
+    logging.getLogger('uvicorn.error').error(message)
+    if notifier := shutil.which('notify-send'):
+        try:
+            subprocess.run([notifier, 'GufoMon launcher', message],
+                           timeout=3, check=False, capture_output=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return 1
+
+
+def _reuse_gufo(telemetry: TelemetryConfig, web: WebConfig) -> int | None:
+    """Open an existing matching GufoMon, or report a conflicting listener.
+
+    Returns ``None`` when no server is listening and a new one should start.
+    A response that cannot establish both monitor identity and endpoint is
+    treated as a conflict; it is never opened as the requested dashboard.
+    """
+    host = web.bind.strip('[]')
+    host = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
+    url = _dashboard_url(web)
+    connection = http.client.HTTPConnection(host, web.port, timeout=2)
+    try:
+        results = []
+        for path in ('/api/v1/identity', '/api/v1/status'):
+            connection.request('GET', path, headers={'Connection': 'close'})
+            response = connection.getresponse()
+            if response.status != 200:
+                return _port_conflict(url, 'the port is used by another service')
+            body = response.read(65537)
+            if len(body) > 65536:
+                return _port_conflict(url, 'the existing service response is too large')
+            results.append(json.loads(body))
+        identity, status = results
+        if not isinstance(identity, dict) or identity.get('name') != 'GufoMon':
+            return _port_conflict(url, 'the port is used by another service')
+        if not isinstance(status, dict) or status.get('endpoint') != telemetry.base:
+            return _port_conflict(url, 'the running monitor uses a different Gufo endpoint')
+        _open_dashboard(url)
+        return 0
+    except ConnectionRefusedError:
+        return None
+    except (OSError, ValueError, http.client.HTTPException):
+        return _port_conflict(url, 'the existing service could not be identified')
+    finally:
+        connection.close()
 
 
 def serve(telemetry: TelemetryConfig, web: WebConfig,
