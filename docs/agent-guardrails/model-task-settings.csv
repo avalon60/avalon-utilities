@@ -17,3 +17,12 @@ economy,opencode,reviewer,gufo-zen/qwen,medium,false
 critical,opencode,planner,gufo-zen/qwen,high,true
 critical,opencode,implementer,gufo-zen/qwen,high,true
 critical,opencode,reviewer,gufo-zen/qwen,high,true
+balanced,Qwen Code,planner,gufo-zen/qwen,medium,true
+balanced,Qwen Code,implementer,gufo-zen/qwen,medium,true
+balanced,Qwen Code,reviewer,gufo-zen/qwen,high,false
+economy,Qwen Code,planner,gufo-zen/qwen,low,true
+economy,Qwen Code,implementer,gufo-zen/qwen,low,true
+economy,Qwen Code,reviewer,gufo-zen/qwen,medium,false
+critical,Qwen Code,planner,gufo-zen/qwen,high,true
+critical,Qwen Code,implementer,gufo-zen/qwen,high,true
+critical,Qwen Code,reviewer,gufo-zen/qwen,high,true
