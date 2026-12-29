@@ -1010,6 +1010,10 @@ The `olmon`, `gufomon` and `launcher-setup` console scripts are provided via the
 `[project.scripts]` entry points. The web dashboard's static assets
 (including the bundled ECharts) are included as package data.
 
+Release builds use `utils/release_tools.py`, which rewrites this README's
+relative image links to absolute URLs in the published metadata so screenshots
+render on PyPI; see the [utility guide](utils/README.md) for details.
+
 ## Security
 
 - **Read-only.** OLMON issues no mutating Ollama calls and GufoMon issues only

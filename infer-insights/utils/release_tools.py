@@ -29,6 +29,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DISTRIBUTION = "infer-insights"
 ARTEFACT_PREFIX = DISTRIBUTION.replace("-", "_")
 SEMVER = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+# PyPI renders the README as HTML but serves no files from the package, so
+# relative image links cannot resolve there. Release builds rewrite them to
+# absolute GitHub raw URLs; the repository README.md keeps relative links.
+PYPI_IMAGE_BASE = ("https://raw.githubusercontent.com/avalon60/avalon-utilities"
+                   "/main/infer-insights/docs/images")
+RELATIVE_IMAGE_LINK = re.compile(r"\]\(docs/images/")
 
 
 def _version_files() -> list[tuple[Path, str, str]]:
@@ -150,8 +156,43 @@ def _release_names(version: str) -> set[str]:
     return {_wheel_name(version), f"{ARTEFACT_PREFIX}-{version}.tar.gz"}
 
 
+def _pypi_readme_text(text: str) -> str:
+    """Rewrite relative README image links into absolute PyPI-safe URLs.
+
+    Only Markdown links into docs/images/ are touched; documentation links
+    such as docs/architecture.md remain relative.
+
+    Args:
+        text: Repository README.md content.
+
+    Returns:
+        Content whose image links resolve when PyPI renders the description.
+    """
+    return RELATIVE_IMAGE_LINK.sub(f"]({PYPI_IMAGE_BASE}/", text)
+
+
+def _stage_release_sources(destination: Path) -> None:
+    """Copy project sources for a release build with PyPI-safe README links.
+
+    The build runs from this copy so generated metadata carries absolute
+    image URLs while the repository README keeps its relative links.
+
+    Args:
+        destination: New empty directory for the staged sources.
+    """
+    shutil.copytree(ROOT, destination, ignore=shutil.ignore_patterns(
+        "dist", "build", "__pycache__", ".pytest_cache", "*.egg-info"))
+    readme = destination / "README.md"
+    if readme.is_file():
+        readme.write_text(_pypi_readme_text(readme.read_text(encoding="utf-8")),
+                          encoding="utf-8")
+
+
 def build_release(version: str) -> Path:
     """Build into a fresh directory and retain a release integrity manifest.
+
+    The build runs from a staged copy of the sources whose README image links
+    are absolute, so published metadata renders images on PyPI.
 
     Args:
         version: Exact version expected in both version files.
@@ -167,8 +208,10 @@ def build_release(version: str) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         output = Path(scratch) / "artefacts"
+        source_stage = Path(scratch) / "source"
+        _stage_release_sources(source_stage)
         _run([sys.executable, "-m", "build", "--sdist", "--wheel",
-              "--outdir", str(output)])
+              "--outdir", str(output)], cwd=source_stage)
         files = sorted(output.iterdir())
         expected = _release_names(version)
         if {p.name for p in files} != expected:

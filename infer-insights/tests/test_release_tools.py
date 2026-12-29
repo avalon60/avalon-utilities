@@ -86,6 +86,42 @@ def test_build_and_publish_only_current_integrity_checked_pair(project, monkeypa
         tools.release_files("0.2.0")
 
 
+def test_pypi_readme_rewrite_only_touches_relative_image_links():
+    """Image links become absolute PyPI URLs; documentation links stay relative."""
+    text = ("![Terminal](docs/images/olmon-tui-expanded.png)\n"
+            "![Web](docs/images/GufoMon-web1.png)\n"
+            "[Guide](docs/web-dashboard.md) and [utils](utils/README.md)\n")
+    rewritten = tools._pypi_readme_text(text)
+    assert ("https://raw.githubusercontent.com/avalon60/avalon-utilities/main/"
+            "infer-insights/docs/images/olmon-tui-expanded.png)" in rewritten)
+    assert ("https://raw.githubusercontent.com/avalon60/avalon-utilities/main/"
+            "infer-insights/docs/images/GufoMon-web1.png)" in rewritten)
+    assert "](docs/images/" not in rewritten
+    assert "[Guide](docs/web-dashboard.md)" in rewritten
+    assert "[utils](utils/README.md)" in rewritten
+
+
+def test_build_stages_absolute_image_urls_without_changing_repository_readme(project, monkeypatch):
+    """The release build renders PyPI-safe README links; sources keep relative ones."""
+    readme = "# OLMON fixture\n![Terminal](docs/images/olmon-tui-expanded.png)\n"
+    (project / "README.md").write_text(readme, encoding="utf-8")
+    staged_readme = {}
+
+    def run(arguments, cwd=None, env=None):
+        # The staged copy lives in a temporary directory removed on return.
+        staged_readme["text"] = (cwd / "README.md").read_text(encoding="utf-8")
+        output = Path(arguments[-1])
+        output.mkdir()
+        for name in ("infer_insights-0.2.0.tar.gz", "infer_insights-0.2.0-py3-none-any.whl"):
+            (output / name).write_bytes(b"fixture")
+
+    monkeypatch.setattr(tools, "_run", run)
+    tools.build_release("0.2.0")
+    assert ("https://raw.githubusercontent.com/avalon60/avalon-utilities/main/"
+            "infer-insights/docs/images/olmon-tui-expanded.png)" in staged_readme["text"])
+    assert (project / "README.md").read_text(encoding="utf-8") == readme
+
+
 def test_publish_credentials_follow_repository_and_environment(tmp_path, monkeypatch):
     """Named credentials are used without changing the upload endpoint."""
     config = tmp_path / "pypirc"

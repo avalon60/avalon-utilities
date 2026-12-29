@@ -52,6 +52,11 @@ The manifest records artefact hashes and a digest of pyproject.toml, README.md, 
 and src, utils, docs and tests files (excluding bytecode and test caches). Publishing refuses missing, extra, modified
 or stale artefacts. Keep sources unchanged between build and upload. It runs
 Twine check before upload. --dry-run performs all local checks without upload.
+The build runs from a staged copy of the sources in which the README's relative
+image links are rewritten to absolute GitHub raw URLs, because PyPI renders the
+README but serves no files from the package. The repository README keeps its
+relative links. Update PYPI_IMAGE_BASE in utils/release_tools.py if the
+repository location changes.
 Repository selection uses the fixed official PyPI/TestPyPI endpoints; arbitrary
 repositories are refused. The selected `pypi` or `testpypi` credentials in
 `~/.pypirc` are passed to Twine; existing `TWINE_USERNAME` and
